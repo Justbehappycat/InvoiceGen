@@ -16,7 +16,9 @@ final class PaymentLock: ObservableObject {
     private let window: TimeInterval = 5 * 60
     private var relockTimer: Timer?
 
-    func unlock(reason: String = "edit your saved payment details") {
+    /// `then` runs once access is granted, and not at all if it isn't.
+    func unlock(reason: String = "edit your saved payment details", then: (() -> Void)? = nil) {
+        if isUnlocked, let then { then(); return }
         let context = LAContext()
         context.localizedCancelTitle = "Cancel"
 
@@ -26,6 +28,7 @@ final class PaymentLock: ObservableObject {
                 Task { @MainActor in
                     if success {
                         self.grantAccess()
+                        then?()
                     } else {
                         let code = (authError as? LAError)?.code
                         self.lastFailure = (code == .userCancel || code == .appCancel)
@@ -47,7 +50,7 @@ final class PaymentLock: ObservableObject {
         """
         alert.addButton(withTitle: "Unlock")
         alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn { grantAccess() }
+        if alert.runModal() == .alertFirstButtonReturn { grantAccess(); then?() }
     }
 
     func lock() {

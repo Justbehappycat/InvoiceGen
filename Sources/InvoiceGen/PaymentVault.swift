@@ -26,6 +26,34 @@ struct VaultContents: Codable, Equatable {
             && verificationPassphrase.isEmpty
     }
 
+    /// These details, with every gap filled from `other`. Whatever is already
+    /// here wins, record by record.
+    func filled(from other: VaultContents) -> VaultContents {
+        var result = self
+        if result.businessMethods.isEmpty { result.businessMethods = other.businessMethods }
+        if result.verificationPassphrase.isEmpty { result.verificationPassphrase = other.verificationPassphrase }
+        result.invoiceMethods.merge(other.invoiceMethods) { mine, _ in mine }
+        result.templateMethods.merge(other.templateMethods) { mine, _ in mine }
+        return result
+    }
+
+    /// These details minus every record `other` holds identically.
+    func removing(sameAs other: VaultContents) -> VaultContents {
+        var result = self
+        if businessMethods == other.businessMethods { result.businessMethods = [] }
+        if verificationPassphrase == other.verificationPassphrase { result.verificationPassphrase = "" }
+        result.invoiceMethods = invoiceMethods.filter { other.invoiceMethods[$0.key] != $0.value }
+        result.templateMethods = templateMethods.filter { other.templateMethods[$0.key] != $0.value }
+        return result
+    }
+
+    /// Same payment details, whatever their audit trails say.
+    func sameDetails(as other: VaultContents) -> Bool {
+        businessMethods == other.businessMethods && invoiceMethods == other.invoiceMethods
+            && templateMethods == other.templateMethods
+            && verificationPassphrase == other.verificationPassphrase
+    }
+
     enum CodingKeys: String, CodingKey {
         case businessMethods, invoiceMethods, templateMethods, changeLog, verificationPassphrase
     }
@@ -57,7 +85,7 @@ enum VaultStatus: Equatable {
     case tampered(String)
     /// The Keychain key is unavailable (denied, or a different login).
     case keyUnavailable
-    /// Deliberately never opened: a UI-check copy runs with the vault off.
+    /// Not opened yet, or never: a UI-check copy runs with the vault off.
     case notOpened
 
     var isTrouble: Bool {
@@ -80,11 +108,46 @@ enum VaultStatus: Equatable {
     }
 }
 
+/// What to do with payment details once the vault has been opened. The whole
+/// policy is here, in one pure function, so every state can be tested.
+///
+/// | status         | used on invoices | details found in data.json          |
+/// |----------------|------------------|-------------------------------------|
+/// | verified       | the vault's      | set aside, never used, never sealed |
+/// | empty          | data.json's      | sealed into a new vault             |
+/// | keyUnavailable | data.json's      | used, shown as unverified           |
+/// | tampered       | none             | set aside                           |
+struct VaultResolution: Equatable {
+    var use = VaultContents()
+    var setAside = VaultContents()
+    /// data.json's details have to be moved into a new vault.
+    var adopt = false
+
+    static func resolve(status: VaultStatus, vault: VaultContents,
+                        plaintext: VaultContents) -> VaultResolution {
+        switch status {
+        case .verified:
+            return VaultResolution(use: vault, setAside: plaintext.removing(sameAs: vault))
+        case .empty:
+            return VaultResolution(use: plaintext, adopt: !plaintext.isEmpty)
+        case .keyUnavailable, .notOpened:
+            return VaultResolution(use: plaintext)
+        case .tampered:
+            return VaultResolution(setAside: plaintext)
+        }
+    }
+}
+
 final class PaymentVault {
     static let shared = PaymentVault()
 
-    private(set) var status: VaultStatus = .empty
+    /// Starts, and goes back to while opening, as the one state that is neither
+    /// trouble nor saveable: nothing may be written over a vault mid-read.
+    private(set) var status: VaultStatus = .notOpened
     private var lastSaved: VaultContents?
+    /// Held from a successful open, so a Keychain that stops answering halfway
+    /// through a session can't turn a verified vault into an unsaveable one.
+    private var key: SymmetricKey?
 
     private var fileURL: URL {
         AppStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("vault.dat")
@@ -92,30 +155,38 @@ final class PaymentVault {
 
     // MARK: - Load
 
-    func load() -> VaultContents {
-        guard let key = Keychain.vaultKey() else {
+    /// `trusting` accepts a file whose fingerprint doesn't match. Only ever
+    /// passed from an explicit user action after a warning, and the file still
+    /// has to decrypt.
+    func load(trusting: Bool = false) -> VaultContents {
+        status = .notOpened
+        lastSaved = nil
+        key = nil
+        let sealed = try? Data(contentsOf: fileURL)
+        let fileExists = sealed != nil || FileManager.default.fileExists(atPath: fileURL.path)
+        let key = Keychain.vaultKey()
+        let storedFingerprint = Keychain.readFingerprint()
+
+        guard fileExists else {
+            // No key and no file is a Mac that has never saved any details, not
+            // a key gone missing.
+            status = storedFingerprint == nil
+                ? .empty
+                : .tampered("The encrypted payment file is missing, but this Mac has a record of it.")
+            return VaultContents()
+        }
+        guard let key else {
             status = .keyUnavailable
             return VaultContents()
         }
-
-        let storedFingerprint = Keychain.readFingerprint()
-        guard let sealed = try? Data(contentsOf: fileURL) else {
-            if storedFingerprint != nil {
-                status = .tampered("The encrypted payment file is missing, but this Mac has a record of it.")
-            } else {
-                status = .empty
-            }
-            return VaultContents()
-        }
-
-        guard let box = try? AES.GCM.SealedBox(combined: sealed),
+        guard let sealed, let box = try? AES.GCM.SealedBox(combined: sealed),
               let plaintext = try? AES.GCM.open(box, using: key) else {
             status = .tampered("The encrypted payment file failed its integrity check — it was modified or corrupted.")
             return VaultContents()
         }
 
         let fingerprint = Data(SHA256.hash(data: plaintext))
-        if let storedFingerprint, storedFingerprint != fingerprint {
+        if !trusting, let storedFingerprint, storedFingerprint != fingerprint {
             status = .tampered("The payment file doesn't match this Mac's record — an older or substituted copy was put in its place.")
             return VaultContents()
         }
@@ -127,7 +198,8 @@ final class PaymentVault {
             return VaultContents()
         }
 
-        if storedFingerprint == nil { Keychain.writeFingerprint(fingerprint) }
+        if storedFingerprint != fingerprint { Keychain.writeFingerprint(fingerprint) }
+        self.key = key
         status = .verified
         lastSaved = contents
         return contents
@@ -135,21 +207,32 @@ final class PaymentVault {
 
     // MARK: - Save
 
+    /// Writes only over a vault this session has opened and verified, or where
+    /// there is no vault at all. A vault that was never read -- tampered, or
+    /// its key unavailable at launch -- is refused for the whole session, even
+    /// if the key comes back: what is in memory then never came from it.
     @discardableResult
     func save(_ contents: VaultContents) -> Bool {
-        // First use on this Mac — no key and no vault — is the only moment a
-        // key may be created.
-        let hasVault = FileManager.default.fileExists(atPath: fileURL.path)
-        let existing = Keychain.vaultKey()
-        guard let key = existing ?? (hasVault ? nil : Keychain.createVaultKey()) else {
-            status = .keyUnavailable
+        let previousFile = try? Data(contentsOf: fileURL)
+        let fileExists = previousFile != nil || FileManager.default.fileExists(atPath: fileURL.path)
+
+        switch status {
+        case .tampered, .keyUnavailable, .notOpened:
             return false
+        case .verified:
+            // Nothing changed: leave the file and its fingerprint alone, rather
+            // than reopening the window in which a crash could part them.
+            if fileExists, let lastSaved, contents.sameDetails(as: lastSaved) { return true }
+        case .empty:
+            guard !fileExists else {
+                status = .tampered("A payment file appeared that this app didn't write, so it was left alone.")
+                return false
+            }
         }
-        // Never overwrite a vault we could not verify: that would destroy the
-        // evidence and hand the attacker a clean slate.
-        if status.isTrouble, case .keyUnavailable = status {} else if status.isTrouble {
-            return false
-        }
+
+        // A key is only ever created here, with no vault for it to orphan.
+        guard let key = self.key ?? Keychain.vaultKey()
+                ?? (fileExists ? nil : Keychain.createVaultKey()) else { return false }
 
         var contents = contents
         contents.changeLog = updatedChangeLog(for: contents)
@@ -160,18 +243,25 @@ final class PaymentVault {
         guard let plaintext = try? encoder.encode(contents),
               let sealed = try? AES.GCM.seal(plaintext, using: key).combined else { return false }
 
-        do {
-            try sealed.write(to: fileURL, options: [.atomic, .completeFileProtection])
-            var attributes = [FileAttributeKey: Any]()
-            attributes[.posixPermissions] = 0o600
-            try? FileManager.default.setAttributes(attributes, ofItemAtPath: fileURL.path)
-        } catch {
+        guard writeFile(sealed) else { return false }
+        guard Keychain.writeFingerprint(Data(SHA256.hash(data: plaintext))) else {
+            // File and fingerprint must match, or the next launch reports
+            // tampering that never happened. Put the old file back.
+            if let previousFile { _ = writeFile(previousFile) } else {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
             return false
         }
-
-        Keychain.writeFingerprint(Data(SHA256.hash(data: plaintext)))
+        self.key = key
         lastSaved = contents
         status = .verified
+        return true
+    }
+
+    private func writeFile(_ bytes: Data) -> Bool {
+        guard (try? bytes.write(to: fileURL, options: [.atomic, .completeFileProtection])) != nil
+        else { return false }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         return true
     }
 
@@ -215,20 +305,25 @@ final class PaymentVault {
 
     // MARK: - Recovery
 
-    /// Accepts the on-disk vault as the new truth. Only ever called from an
-    /// explicit user action after a tamper warning.
-    func acceptCurrentFile() {
-        Keychain.deleteFingerprint()
-        status = .empty
-        lastSaved = nil
-    }
+    /// Accepts the on-disk vault as the new truth and opens it. Only ever
+    /// called from an explicit user action after a tamper warning. A file that
+    /// doesn't decrypt stays untrusted.
+    @discardableResult
+    func acceptCurrentFile() -> VaultContents { load(trusting: true) }
 
-    /// Throws the vault away and starts over — used when the warning is real.
-    func reset() {
-        try? FileManager.default.removeItem(at: fileURL)
+    /// Starts over, for when the warning is real. The old file is renamed, not
+    /// deleted. False, with nothing changed, if it couldn't be moved.
+    @discardableResult
+    func reset() -> Bool {
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            let aside = AppStore.asideURL(for: fileURL, label: "set-aside")
+            guard (try? FileManager.default.moveItem(at: fileURL, to: aside)) != nil else { return false }
+        }
         Keychain.deleteFingerprint()
         status = .empty
         lastSaved = nil
+        key = nil
+        return true
     }
 
     var vaultURL: URL { fileURL }

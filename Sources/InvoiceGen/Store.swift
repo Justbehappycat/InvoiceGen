@@ -1,6 +1,20 @@
 import Foundation
 import SwiftUI
+import AppKit
 import CryptoKit
+
+/// A problem worth interrupting for, shown as an alert over the main window.
+enum StoreNotice: Equatable {
+    case unreadableData
+    case vaultTrouble
+    case detailsSetAside
+}
+
+struct UnreadableFile: Equatable {
+    /// Where the copy went, or nil if it couldn't be made.
+    var copy: URL?
+    var reason: String
+}
 
 /// Everything lives in a single JSON file on disk. No network, no accounts.
 final class AppStore: ObservableObject {
@@ -20,6 +34,15 @@ final class AppStore: ObservableObject {
     /// True when payment details could not be encrypted and are still sitting in
     /// data.json. Surfaced in Settings — never left silent.
     @Published private(set) var secretsUnprotected = false
+    /// Payment details found in data.json that did not come from the vault.
+    /// Never used and never sealed: shown in Settings, and left in data.json
+    /// until the user discards them.
+    @Published private(set) var setAsideDetails = VaultContents()
+    /// Something the user has to be told, whenever it turns up.
+    @Published private(set) var notice: StoreNotice?
+    /// Set when data.json exists but can't be read. Nothing is saved while it
+    /// is: the file on disk is worth more than anything in memory.
+    @Published private(set) var unreadableFile: UnreadableFile?
 
     /// False until the encrypted vault has been opened. The first Keychain read
     /// in a freshly signed build costs seconds while macOS evaluates the new
@@ -35,28 +58,49 @@ final class AppStore: ObservableObject {
     private var pendingBaseline: AppData?
     private var historyTask: Task<Void, Never>?
     private var isApplyingHistory = false
-    private var isSeeded = false
+    /// The sample's made-up payment methods, held until the vault says whether
+    /// this is a first run.
+    private var seededDetails: VaultContents?
     private var needsSaveAfterSecrets = false
     private let historyLimit = 60
 
     private let fileURL: URL
     private var saveTask: Task<Void, Never>?
+    private var hasPendingSave = false
+    private var terminationObserver: NSObjectProtocol?
 
     static let shared = AppStore()
 
     init(fileURL: URL? = nil) {
         let url = fileURL ?? AppStore.defaultFileURL()
         self.fileURL = url
-        if let existing = AppStore.load(from: url) {
-            let migrated = AppStore.migrate(existing)
-            self.data = migrated
-            self.needsSaveAfterSecrets = migrated != existing
-        } else {
-            self.data = AppData.seeded()
-            self.isSeeded = true
-            self.needsSaveAfterSecrets = true
+        var loaded: AppData
+        switch AppStore.load(from: url) {
+        case .loaded(let existing):
+            loaded = AppStore.migrate(existing)
+            needsSaveAfterSecrets = loaded != existing
+        case .missing:
+            loaded = AppData.seeded()
+            seededDetails = AppStore.secrets(in: loaded)
+            needsSaveAfterSecrets = true
+        case .unreadable(let reason):
+            loaded = AppData()
+            unreadableFile = UnreadableFile(copy: AppStore.copyAside(url), reason: reason)
+            notice = .unreadableData
         }
+        // Whatever data.json says about payment details waits here until the
+        // vault has been opened and can be believed.
+        if seededDetails == nil { setAsideDetails = AppStore.secrets(in: loaded) }
+        self.data = AppStore.replacingSecrets(in: loaded, with: VaultContents())
+
+        // Quitting inside the save delay used to drop the last edit.
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { [weak self] _ in self?.flushPendingSave() }
+
         if AppStore.isUICheck {
+            data = AppStore.replacingSecrets(in: loaded, with: AppStore.secrets(in: loaded))
+            setAsideDetails = VaultContents()
             vaultStatus = .notOpened
             secretsLoaded = true
         } else {
@@ -64,84 +108,112 @@ final class AppStore: ObservableObject {
         }
     }
 
+    deinit {
+        if let terminationObserver { NotificationCenter.default.removeObserver(terminationObserver) }
+    }
+
+    // MARK: - Opening the vault
+
     /// Opens the vault away from the main thread, then folds what it holds into
     /// the data already on screen.
     private func openVault() {
-        let wasSeeded = isSeeded
         DispatchQueue.global(qos: .userInitiated).async {
             let contents = PaymentVault.shared.load()
-            let status = PaymentVault.shared.status
-            let log = PaymentVault.shared.currentChangeLog
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.isApplyingHistory = true   // arriving secrets are not an edit
-                // Anything already in memory came from a migrated file or from
-                // the user editing in the moments before the vault opened —
-                // either way it wins, and the next save seals it.
-                let hasLocalSecrets = !self.data.business.paymentMethods.isEmpty
-                    || self.data.invoices.contains { !$0.paymentMethods.isEmpty }
-                    || self.data.templates.contains { !$0.paymentMethods.isEmpty }
-                var movedOutOfPlaintext = false
-                if !hasLocalSecrets {
-                    let merged: AppData
-                    (merged, movedOutOfPlaintext) = AppStore.attachSecrets(
-                        to: self.data, vault: contents, status: status
-                    )
-                    // A fresh install starts from the seeded defaults; a
-                    // reinstall over an existing vault keeps what it holds.
-                    if !wasSeeded || status == .verified { self.data = merged }
-                }
-                self.isApplyingHistory = false
-                self.vaultStatus = status
-                self.vaultChangeLog = log
-                self.secretsLoaded = true
-                if self.needsSaveAfterSecrets || movedOutOfPlaintext { self.saveNow() }
+                self.settle(vault: contents)
+                if self.needsSaveAfterSecrets { self.saveNow() }
                 self.needsSaveAfterSecrets = false
             }
         }
     }
 
-    /// Payment details live in the encrypted vault, never in data.json. Returns
-    /// whether plaintext secrets had to be moved out of an older file.
-    private static func attachSecrets(
-        to data: AppData, vault: VaultContents, status: VaultStatus
-    ) -> (AppData, Bool) {
+    /// Applies `VaultResolution` to the data on screen. Anything already in
+    /// memory was typed in the moments before the vault opened, so it wins for
+    /// its own record and nothing else.
+    private func settle(vault contents: VaultContents) {
+        let status = PaymentVault.shared.status
+        var plaintext = setAsideDetails
+        if let seededDetails, status == .empty { plaintext = seededDetails }
+        seededDetails = nil
+        let resolution = VaultResolution.resolve(status: status, vault: contents, plaintext: plaintext)
+        var use = resolution.use
+        if resolution.adopt { use = AppStore.spreadingBusinessMethods(use, over: data) }
+
+        isApplyingHistory = true   // arriving secrets are not an edit
+        data = AppStore.fillingSecrets(in: data, from: use)
+        isApplyingHistory = false
+        // The undo steps from before the vault opened have no details in them.
+        // Without this, ⌘Z back to one would save an emptied vault.
+        undoStack = undoStack.map { AppStore.fillingSecrets(in: $0, from: use) }
+        redoStack = redoStack.map { AppStore.fillingSecrets(in: $0, from: use) }
+        pendingBaseline = pendingBaseline.map { AppStore.fillingSecrets(in: $0, from: use) }
+
+        setAsideDetails = resolution.setAside
+        secretsUnprotected = status.isTrouble && !use.isEmpty
+        vaultStatus = status
+        vaultChangeLog = PaymentVault.shared.currentChangeLog
+        secretsLoaded = true
+        if resolution.adopt { needsSaveAfterSecrets = true }
+
+        if status.isTrouble { raise(.vaultTrouble) }
+        else if !setAsideDetails.isEmpty { raise(.detailsSetAside) }
+    }
+
+    /// Details on screen that no vault vouches for.
+    var showsUnverifiedDetails: Bool {
+        vaultStatus.isTrouble && !secretsFromCurrentData().isEmpty
+    }
+
+    private func raise(_ new: StoreNotice) {
+        // An unreadable data file outranks anything about the vault.
+        if notice != .unreadableData { notice = new }
+    }
+
+    func dismissNotice() { notice = nil }
+
+    // MARK: - Payment details, in and out of the data
+
+    private static func secrets(in data: AppData) -> VaultContents {
+        var contents = VaultContents()
+        contents.businessMethods = data.business.paymentMethods
+        contents.verificationPassphrase = data.business.verificationPassphrase
+        for invoice in data.invoices where !invoice.paymentMethods.isEmpty {
+            contents.invoiceMethods[invoice.id.uuidString] = invoice.paymentMethods
+        }
+        for template in data.templates where !template.paymentMethods.isEmpty {
+            contents.templateMethods[template.id.uuidString] = template.paymentMethods
+        }
+        return contents
+    }
+
+    private static func replacingSecrets(in data: AppData, with secrets: VaultContents) -> AppData {
         var data = data
-
-        // Legacy files carry payment methods in the clear; adopt them once.
-        let plaintextPresent = !data.business.paymentMethods.isEmpty
-            || data.invoices.contains { !$0.paymentMethods.isEmpty }
-            || data.templates.contains { !$0.paymentMethods.isEmpty }
-
-        if status.isTrouble {
-            // Withhold details that can only have come from a vault we cannot
-            // verify. Anything still present in data.json is the user's own
-            // copy — keep it, or a failed check would destroy their data.
-            if !plaintextPresent {
-                data.business.paymentMethods = []
-                for index in data.invoices.indices { data.invoices[index].paymentMethods = [] }
-                for index in data.templates.indices { data.templates[index].paymentMethods = [] }
-            }
-            return (data, false)
+        data.business.paymentMethods = secrets.businessMethods
+        data.business.verificationPassphrase = secrets.verificationPassphrase
+        for index in data.invoices.indices {
+            data.invoices[index].paymentMethods = secrets.invoiceMethods[data.invoices[index].id.uuidString] ?? []
         }
-
-        if !vault.isEmpty {
-            data.business.verificationPassphrase = vault.verificationPassphrase
-            data.business.paymentMethods = vault.businessMethods
-            for index in data.invoices.indices {
-                if let methods = vault.invoiceMethods[data.invoices[index].id.uuidString] {
-                    data.invoices[index].paymentMethods = methods
-                } else if !plaintextPresent {
-                    data.invoices[index].paymentMethods = []
-                }
-            }
-            for index in data.templates.indices {
-                if let methods = vault.templateMethods[data.templates[index].id.uuidString] {
-                    data.templates[index].paymentMethods = methods
-                }
-            }
+        for index in data.templates.indices {
+            data.templates[index].paymentMethods = secrets.templateMethods[data.templates[index].id.uuidString] ?? []
         }
-        return (data, vault.isEmpty && plaintextPresent)
+        return data
+    }
+
+    private static func fillingSecrets(in data: AppData, from secrets: VaultContents) -> AppData {
+        replacingSecrets(in: data, with: AppStore.secrets(in: data).filled(from: secrets))
+    }
+
+    /// Files from before per-invoice methods kept one set for the business.
+    /// Only for details being moved into a new vault: anywhere else it would
+    /// put one account on invoices that were sent with another.
+    private static func spreadingBusinessMethods(_ secrets: VaultContents, over data: AppData) -> VaultContents {
+        guard !secrets.businessMethods.isEmpty else { return secrets }
+        var secrets = secrets
+        for invoice in data.invoices where secrets.invoiceMethods[invoice.id.uuidString] == nil {
+            secrets.invoiceMethods[invoice.id.uuidString] = secrets.businessMethods
+        }
+        return secrets
     }
 
     // MARK: - Storage
@@ -250,18 +322,54 @@ final class AppStore: ObservableObject {
             if isLegacy(data.invoices[index].notes) {
                 data.invoices[index].paymentMethods = AppData.seededPaymentMethods()
                 data.invoices[index].notes = ""
-            } else if !data.business.paymentMethods.isEmpty {
-                data.invoices[index].paymentMethods = data.business.paymentMethods
             }
         }
         return data
     }
 
-    private static func load(from url: URL) -> AppData? {
-        guard let raw = try? Data(contentsOf: url) else { return nil }
+    private enum LoadResult {
+        case missing
+        case loaded(AppData)
+        case unreadable(String)
+    }
+
+    /// "No file" and "a file that won't open" are different things: only the
+    /// first is a new install.
+    private static func load(from url: URL) -> LoadResult {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .missing }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(AppData.self, from: raw)
+        do { return .loaded(try decoder.decode(AppData.self, from: Data(contentsOf: url))) }
+        catch { return .unreadable(error.localizedDescription) }
+    }
+
+    /// "data.json" -> "data.unreadable-20261221-101500.json", never one that exists.
+    static func asideURL(for url: URL, label: String) -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let base = url.deletingPathExtension().lastPathComponent + ".\(label)-" + formatter.string(from: Date())
+        let folder = url.deletingLastPathComponent()
+        var candidate = folder.appendingPathComponent(base).appendingPathExtension(url.pathExtension)
+        var n = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = folder.appendingPathComponent("\(base)-\(n)").appendingPathExtension(url.pathExtension)
+            n += 1
+        }
+        return candidate
+    }
+
+    /// Copies a file that won't open, once: relaunching doesn't pile up copies.
+    private static func copyAside(_ url: URL) -> URL? {
+        let folder = url.deletingLastPathComponent()
+        let prefix = url.deletingPathExtension().lastPathComponent + ".unreadable-"
+        let earlier = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        if let same = earlier.first(where: {
+            $0.lastPathComponent.hasPrefix(prefix)
+                && FileManager.default.contentsEqual(atPath: $0.path, andPath: url.path)
+        }) { return same }
+        let copy = asideURL(for: url, label: "unreadable")
+        return (try? FileManager.default.copyItem(at: url, to: copy)) != nil ? copy : nil
     }
 
     // MARK: - Undo / redo
@@ -323,7 +431,13 @@ final class AppStore: ObservableObject {
         canRedo = !redoStack.isEmpty
     }
 
+    /// Writes an edit still waiting out the save delay.
+    func flushPendingSave() {
+        if hasPendingSave { saveNow() }
+    }
+
     private func scheduleSave() {
+        hasPendingSave = true
         saveTask?.cancel()
         saveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
@@ -335,16 +449,23 @@ final class AppStore: ObservableObject {
     func saveNow() {
         // A UI check is a look, not a session: nothing it does is kept.
         guard !AppStore.isUICheck else { return }
+        // The file on disk couldn't be read. Writing now would replace it.
+        guard unreadableFile == nil else { return }
+        saveTask?.cancel()
+        hasPendingSave = false
         // Until the vault has been opened there is nothing of its own to write,
         // and touching it here would race the background open.
         guard secretsLoaded else {
-            writeDiskCopy(scrubbedForDisk())
+            writeDiskCopy(diskCopy(sealed: true))
             return
         }
 
-        // Secrets to the encrypted vault, everything else to data.json.
+        // Secrets to the encrypted vault, everything else to data.json. "No
+        // secrets" is saved too once there is a vault, or details the user
+        // deleted would come back at the next launch.
         let secrets = secretsFromCurrentData()
-        let vaultSaved = secrets.isEmpty ? true : PaymentVault.shared.save(secrets)
+        let nothingToSeal = secrets.isEmpty && PaymentVault.shared.status == .empty
+        let vaultSaved = nothingToSeal || PaymentVault.shared.save(secrets)
         vaultStatus = PaymentVault.shared.status
         vaultChangeLog = PaymentVault.shared.currentChangeLog
         secretsUnprotected = !vaultSaved && !secrets.isEmpty
@@ -352,7 +473,7 @@ final class AppStore: ObservableObject {
         // If the vault could not be written, keeping the details in data.json is
         // the lesser evil: dropping them would lose the user's data outright.
         // The UI says so loudly rather than pretending they are encrypted.
-        writeDiskCopy(vaultSaved ? scrubbedForDisk() : data)
+        writeDiskCopy(diskCopy(sealed: vaultSaved))
 
         pushCustomersIfChanged()
     }
@@ -384,37 +505,64 @@ final class AppStore: ObservableObject {
         try? raw.write(to: fileURL, options: .atomic)
     }
 
-    /// Payment details are sitting in data.json unencrypted because the vault
-    /// key is unavailable.
-    func repairEncryptionKey() {
-        Keychain.deleteKey()
-        Keychain.deleteFingerprint()
-        PaymentVault.shared.reset()
-        vaultStatus = PaymentVault.shared.status
+    /// What data.json should hold: no payment details, except ones that
+    /// couldn't be sealed and ones set aside for the user to look at.
+    private func diskCopy(sealed: Bool) -> AppData {
+        let kept = sealed ? VaultContents() : secretsFromCurrentData()
+        return AppStore.replacingSecrets(in: data, with: kept.filled(from: setAsideDetails))
+    }
+
+    // MARK: - Vault recovery
+    //
+    // Every one of these is behind a button, and the two that start a new vault
+    // are behind a confirmation and the payment lock as well.
+
+    /// Opens the vault again, for when the key has come back.
+    func retryVault() { reopen { PaymentVault.shared.load() } }
+
+    /// Accepts a vault whose fingerprint doesn't match, and opens it.
+    func trustVaultFile() { reopen { PaymentVault.shared.acceptCurrentFile() } }
+
+    private func reopen(_ load: () -> VaultContents) {
+        // Nothing in memory came from the vault, so it goes back to waiting
+        // rather than counting as an edit: an opened vault wins over it.
+        setAsideDetails = secretsFromCurrentData().filled(from: setAsideDetails)
+        let bare = { AppStore.replacingSecrets(in: $0, with: VaultContents()) }
+        isApplyingHistory = true
+        data = bare(data)
+        isApplyingHistory = false
+        undoStack = undoStack.map(bare)
+        redoStack = redoStack.map(bare)
+        pendingBaseline = pendingBaseline.map(bare)
+        settle(vault: load())
         saveNow()
     }
 
-    private func secretsFromCurrentData() -> VaultContents {
-        var contents = VaultContents()
-        contents.businessMethods = data.business.paymentMethods
-        contents.verificationPassphrase = data.business.verificationPassphrase
-        for invoice in data.invoices where !invoice.paymentMethods.isEmpty {
-            contents.invoiceMethods[invoice.id.uuidString] = invoice.paymentMethods
-        }
-        for template in data.templates where !template.paymentMethods.isEmpty {
-            contents.templateMethods[template.id.uuidString] = template.paymentMethods
-        }
-        return contents
+    /// Renames the current vault and starts a new one from what is on screen.
+    /// `newKey` also replaces the encryption key, for when it can't be read.
+    /// The new vault is written even when empty: with no vault at all, details
+    /// set aside in data.json would be adopted at the next launch.
+    @discardableResult
+    func startNewVault(newKey: Bool = false) -> Bool {
+        guard unreadableFile == nil, PaymentVault.shared.reset() else { return false }
+        if newKey { Keychain.deleteKey() }
+        let sealed = PaymentVault.shared.save(secretsFromCurrentData())
+        saveNow()
+        return sealed
     }
 
-    /// The copy that goes to data.json: identical, minus every payment detail.
+    /// Deletes the details that were found outside the vault.
+    func discardSetAsideDetails() {
+        setAsideDetails = VaultContents()
+        saveNow()
+    }
+
+    private func secretsFromCurrentData() -> VaultContents { AppStore.secrets(in: data) }
+
+    /// The data minus every payment detail, for backups.
     func scrubbedForDisk() -> AppData {
-        var copy = data
-        copy.business.paymentMethods = []
-        copy.business.verificationPassphrase = ""   // the salt stays; the secret doesn't
-        for index in copy.invoices.indices { copy.invoices[index].paymentMethods = [] }
-        for index in copy.templates.indices { copy.templates[index].paymentMethods = [] }
-        return copy
+        // The salt stays; the passphrase doesn't.
+        AppStore.replacingSecrets(in: data, with: VaultContents())
     }
 
     // MARK: - Invoices
@@ -1138,12 +1286,21 @@ final class AppStore: ObservableObject {
         // A restore is an explicit user action, long after launch: the vault is
         // already open and the Keychain read is warm.
         let contents = PaymentVault.shared.load()
-        let (withSecrets, _) = AppStore.attachSecrets(
-            to: restored, vault: contents, status: PaymentVault.shared.status
-        )
-        data = withSecrets
-        vaultStatus = PaymentVault.shared.status
+        let status = PaymentVault.shared.status
+        let backedUp = AppStore.secrets(in: restored)
+        // Restoring is the user's own choice of file, so where the vault has
+        // nothing for a record the backup's details are used. Where the vault
+        // can't be trusted, `resolve` decides, as at launch.
+        let resolution = status == .verified
+            ? VaultResolution(use: contents.filled(from: backedUp))
+            : VaultResolution.resolve(status: status, vault: contents, plaintext: backedUp)
+        unreadableFile = nil   // replaced on purpose; a copy was kept
+        setAsideDetails = resolution.setAside
+        data = AppStore.replacingSecrets(in: restored, with: resolution.use)
+        vaultStatus = status
         secretsLoaded = true
+        if notice == .unreadableData { notice = nil }
+        if !setAsideDetails.isEmpty { raise(.vaultTrouble) }
         saveNow()
     }
 }

@@ -8,6 +8,9 @@ struct SettingsView: View {
     @StateObject private var customerSync = CustomerSync.shared
     @State private var publishTokenEntry = ""
     @State private var tokenSaved = false
+    @State private var confirmingNewVault = false
+    @State private var recoveryFailed = false
+    @ObservedObject private var paymentLock = PaymentLock.shared
     @AppStorage("onDeviceAssist") private var onDeviceAssist = true
     @AppStorage("onDeviceAssistProactive") private var onDeviceAssistProactive = true
 
@@ -387,7 +390,9 @@ struct SettingsView: View {
                         Text(store.secretsLoaded
                              ? store.vaultStatus.message
                              : "Opening the payment vault…")
-                        Text("Sealed with AES-GCM under a key in your login Keychain, at \(PaymentVault.shared.vaultURL.lastPathComponent). data.json holds no payment details.")
+                        Text("Sealed with AES-GCM under a key in your login Keychain, at \(PaymentVault.shared.vaultURL.lastPathComponent)."
+                             + (store.secretsUnprotected || !store.setAsideDetails.isEmpty
+                                ? "" : " data.json holds no payment details."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -398,27 +403,37 @@ struct SettingsView: View {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Payment details could not be encrypted and are stored in plain text in data.json.")
-                            Text("This happens when the Keychain key isn't reachable — usually after the app was rebuilt or re-signed. Repairing makes a new key; anything already in the vault becomes unreadable and has to be re-entered.")
+                            Text("The payment details in use are unverified and stored in plain text in data.json.")
+                            Text("They are never added to the existing vault. Once it opens again its own details come back, and these are set aside for you to check.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Button("Repair encryption key") { store.repairEncryptionKey() }
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
 
-                if store.vaultStatus.isTrouble, store.secretsLoaded {
+                if store.vaultStatus.isTrouble, store.secretsLoaded, store.unreadableFile == nil {
                     HStack {
-                        Button("Re-enter payment details") {
-                            PaymentVault.shared.reset()
-                            store.data.business.paymentMethods = []
+                        if store.vaultStatus == .keyUnavailable {
+                            Button("Try Again") { store.retryVault() }
+                                .help("Opens the vault again, if the Keychain key has come back.")
+                        } else {
+                            Button("Trust the Current File") {
+                                PaymentLock.shared.unlock(reason: "trust the payment file as it is now") {
+                                    store.trustVaultFile()
+                                }
+                            }
+                            .help("Only if you know why it changed — for example you restored a backup.")
                         }
-                        Button("Trust the current file") {
-                            PaymentVault.shared.acceptCurrentFile()
-                        }
-                        .help("Only if you know why it changed — for example you restored a backup.")
+                        Button("Start a New Vault…") { confirmingNewVault = true }
+                    }
+                    if recoveryFailed {
+                        Text("The new vault couldn't be saved.")
+                            .font(.caption).foregroundStyle(StatusTone.overdue.text)
                     }
                 }
+
+                if !store.setAsideDetails.isEmpty { setAsideList }
 
                 Divider()
 
@@ -440,6 +455,67 @@ struct SettingsView: View {
         } label: {
             Text("Security").font(.headline)
         }
+        .confirmationDialog("Start a new payment vault?", isPresented: $confirmingNewVault,
+                            titleVisibility: .visible) {
+            Button("Start a New Vault", role: .destructive) {
+                let newKey = store.vaultStatus == .keyUnavailable
+                PaymentLock.shared.unlock(reason: "start a new payment vault") {
+                    recoveryFailed = !store.startNewVault(newKey: newKey)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(store.vaultStatus == .keyUnavailable
+                 ? "The encryption key is replaced, so the current vault can never be opened again. "
+                   + "The unverified details now on your invoices are sealed into the new one: "
+                   + "check them first."
+                 : "The current vault file is renamed and kept. The new one starts with only the "
+                   + "details on your invoices now, and you enter the rest again.")
+        }
+    }
+
+    /// Details that turned up in data.json. Shown so they can be recognised or
+    /// typed in again by hand; there is deliberately no button that adopts them.
+    private var setAsideList: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Unverified payment details were found in data.json. They are not being used.")
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(setAsideMethods) { method in
+                    Text(method.displayTitle + ": " + method.fields.filter { !$0.value.isEmpty }.map {
+                        "\($0.label) \(paymentLock.isUnlocked ? $0.value : PaymentLock.mask($0.value))"
+                    }.joined(separator: ", "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                if !store.setAsideDetails.verificationPassphrase.isEmpty {
+                    Text("A verification passphrase").font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    if !paymentLock.isUnlocked {
+                        Button("Show") { PaymentLock.shared.unlock(reason: "show unverified payment details") }
+                    }
+                    Button("Discard", role: .destructive) {
+                        PaymentLock.shared.unlock(reason: "discard unverified payment details") {
+                            store.discardSetAsideDetails()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each different set once, however many invoices carry it.
+    private var setAsideMethods: [PaymentMethod] {
+        let aside = store.setAsideDetails
+        var seen = Set<[String]>()
+        return (aside.businessMethods + aside.invoiceMethods.values.flatMap { $0 }
+                + aside.templateMethods.values.flatMap { $0 })
+            .filter { seen.insert([$0.displayTitle] + $0.fields.map { $0.label + "=" + $0.value }).inserted }
     }
 
     private var publishing: some View {

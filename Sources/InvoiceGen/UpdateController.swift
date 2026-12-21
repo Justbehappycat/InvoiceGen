@@ -72,6 +72,8 @@ final class UpdateController: ObservableObject {
             do {
                 let installed = try await Updater.downloadAndInstall(release)
                 isBusy = false
+                // The new copy reads the data file before this one quits.
+                AppStore.shared.flushPendingSave()
                 Updater.relaunch(at: installed)
             } catch {
                 isBusy = false

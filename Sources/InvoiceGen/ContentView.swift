@@ -7,10 +7,63 @@ struct ContentView: View {
     @State private var section: SidebarSection
     @State private var search = ""
     @State private var statusFilter: InvoiceStatus?
-    @State private var showVaultAlert = false
+    @State private var showNotice = false
+    @State private var shownNotice: StoreNotice?
 
     init(initialSection: SidebarSection = .invoices) {
         _section = State(initialValue: initialSection)
+    }
+
+    private var alertTitle: String {
+        switch shownNotice {
+        case .unreadableData: return "Your data file couldn't be read"
+        case .detailsSetAside: return "Payment details were found outside the vault"
+        case .vaultTrouble, nil: return "Payment details couldn't be verified"
+        }
+    }
+
+    private func alertMessage(_ notice: StoreNotice) -> String {
+        switch notice {
+        case .unreadableData:
+            let copy = store.unreadableFile?.copy.map { " A copy is at \($0.lastPathComponent)." } ?? ""
+            return "The file was left exactly as it is.\(copy)\n\nNothing you do now will be saved. "
+                + "To carry on, use File ▸ Restore From Backup…, or quit and repair the file."
+        case .detailsSetAside:
+            return "data.json holds payment details that don't match the encrypted vault. "
+                + "They are not being used: your invoices show the vault's details.\n\n"
+                + "If you didn't add them, someone may have edited the file. "
+                + "Look at them in Settings ▸ Security."
+        case .vaultTrouble:
+            return store.vaultStatus.message + "\n\n" + (store.showsUnverifiedDetails
+                ? "The details on your invoices come from an unencrypted file instead. "
+                    + "Check them before you send anything, and see Settings ▸ Security."
+                : "They have been left off your invoices until you sort it out in Settings ▸ Security.")
+        }
+    }
+
+    /// Stays up for as long as the problem does, unlike the alert.
+    @ViewBuilder
+    private var warningBanner: some View {
+        if store.unreadableFile != nil {
+            banner("Nothing is being saved: your data file couldn't be read. "
+                   + "Use File ▸ Restore From Backup… to carry on.")
+        } else if store.showsUnverifiedDetails {
+            banner("Payment details are unverified. They aren't from the encrypted vault, "
+                   + "so check them before you send an invoice.")
+        }
+    }
+
+    private func banner(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.callout)
+            // Not fixedSize: in the split view that is measured at its
+            // narrowest, and the banner pushes the editor off the window.
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(Color.orange.opacity(0.18))
+            .background(.background)
     }
 
     var body: some View {
@@ -18,21 +71,39 @@ struct ContentView: View {
             SidebarView(section: $section, search: $search, statusFilter: $statusFilter)
                 .navigationSplitViewColumnWidth(min: 216, ideal: 240, max: 400)
         } detail: {
-            detail
-                .frame(minWidth: 680)
+            // A row of its own, not a safe-area inset: the editor's split view
+            // ignores the inset and the banner covers its first heading.
+            VStack(spacing: 0) {
+                warningBanner
+                detail
+            }
+            .frame(minWidth: 680)
         }
         .navigationSplitViewStyle(.balanced)
-        .alert("Payment details couldn't be verified", isPresented: $showVaultAlert) {
-            Button("Open Settings") {
-                SettingsWindowController.shared.show(store: store, focus: focus)
+        .alert(alertTitle, isPresented: $showNotice, presenting: shownNotice) { notice in
+            switch notice {
+            case .unreadableData:
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([store.unreadableFile?.copy ?? store.storageURL])
+                }
+                Button("OK", role: .cancel) {}
+            case .vaultTrouble, .detailsSetAside:
+                Button("Open Settings") {
+                    SettingsWindowController.shared.show(store: store, focus: focus)
+                }
+                Button("Later", role: .cancel) {}
             }
-            Button("Later", role: .cancel) {}
-        } message: {
-            Text(store.vaultStatus.message
-                 + "\n\nThey have been left off your invoices until you sort it out in Settings ▸ Security.")
+        } message: { Text(alertMessage($0)) }
+        // Not a check when the window appears: the vault opens in the
+        // background and is often still opening then, so the alert was missed.
+        // This hears the current value and every later one.
+        .onReceive(store.$notice) { notice in
+            guard let notice else { return }
+            shownNotice = notice
+            showNotice = true
+            DispatchQueue.main.async { store.dismissNotice() }
         }
         .task {
-            if store.vaultStatus.isTrouble { showVaultAlert = true }
             // Marks a UI-check copy on the Dock, where it can't be mistaken
             // for the real app and costs the layout nothing.
             if AppStore.isUICheck { NSApp.dockTile.badgeLabel = "UI" }

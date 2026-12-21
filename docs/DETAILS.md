@@ -294,6 +294,23 @@ unconfigured or plain-http address refuses to publish at all.
 - Writing the key is add-if-absent for the same reason: an update would
   overwrite the only copy that opens the existing vault. Replacing a key
   happens only through the explicit repair button.
+- What the vault opened as decides everything about payment details
+  (`VaultResolution`, checked by `--selftest-vault-states`):
+
+  | State | On invoices | Details found in data.json | Vault writes |
+  | --- | --- | --- | --- |
+  | verified | the vault's | set aside, never used or sealed | yes, even when empty |
+  | empty (no file, no record) | data.json's | moved into a new vault | creates one |
+  | key unavailable | data.json's, marked unverified | stay there | none this session, even if the key returns |
+  | tampered | none | set aside | none |
+
+  Set-aside details are listed in Settings ▸ Security until discarded. There is
+  no button that adopts them. Starting a new vault renames the old file.
+- A `data.json` that exists but can't be read is copied to
+  `data.unreadable-<date>.json` and left alone, and nothing is saved until a
+  backup is restored. Only a missing file starts from the sample data.
+- Quitting writes an edit still waiting out the save delay, and so does the
+  updater before it starts the new copy.
 - Every `--selftest-*` run gets a throwaway data directory **and** throwaway
   Keychain items (a service name of its own, deleted when the run exits),
   decided once at launch rather than by each suite. A self-test that still
@@ -649,9 +666,9 @@ vault is opened on a background queue and folded into the data already on
 screen — `store init: 1.2 ms` instead of 3.4 s, with payment details arriving
 ~50ms later warm, or after that one slow evaluation on the first run of a new
 build. Until it opens, `saveNow()` writes data.json only and never touches
-`vault.dat`, and anything already in memory (a migrated file, or an edit made
-in the meantime) wins over what the vault holds. `--selftest-lazy-vault` checks
-all of that.
+`vault.dat`. An edit made in the meantime wins for its own record; payment
+details found in data.json do not (see the table under Security).
+`--selftest-lazy-vault` checks the timing, `--selftest-vault-states` the rest.
 
 Pagination measurements are memoised and run off the view-update path (debounced
 200ms), because laying out a page costs a few milliseconds and doing that inside

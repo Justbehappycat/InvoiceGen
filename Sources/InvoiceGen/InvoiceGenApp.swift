@@ -377,6 +377,11 @@ struct InvoiceGenApp: App {
             print("after saveNow -> vault file: \(FileManager.default.fileExists(atPath: vault.vaultURL.path)), status: \(store.vaultStatus), unprotected: \(store.secretsUnprotected)")
             exit(0)
         }
+        if args.contains("--selftest-vault-states") {
+            setvbuf(stdout, nil, _IONBF, 0)
+            _ = NSApplication.shared
+            exit(MainActor.assumeIsolated { VaultStateTests.run() })
+        }
         if args.contains("--selftest-vault") {
             let vault = PaymentVault.shared
             vault.reset()

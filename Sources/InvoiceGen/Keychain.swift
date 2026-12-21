@@ -16,6 +16,18 @@ enum Keychain {
         return "com.finecut.invoicegen.selftest-" + run
     }
 
+    /// Lets a self-test play out a Keychain that refuses or stalls. Ignored
+    /// outside a self-test, so it can never affect the real items.
+    struct SelfTestFault {
+        var keyUnreadable = false
+        var readDelay: TimeInterval = 0
+        var fingerprintWriteFails = false
+    }
+    static var selfTestFault = SelfTestFault()
+    private static var fault: SelfTestFault {
+        service.contains(".selftest-") ? selfTestFault : SelfTestFault()
+    }
+
     enum Item: String {
         case vaultKey = "payment-vault-key"
         case vaultFingerprint = "payment-vault-fingerprint"
@@ -152,6 +164,8 @@ enum Keychain {
     /// yields "key unavailable", which is recoverable: nothing is destroyed
     /// and the next run under the right identity opens the vault again.
     static func vaultKey() -> SymmetricKey? {
+        if fault.readDelay > 0 { Thread.sleep(forTimeInterval: fault.readDelay) }
+        if fault.keyUnreadable { return nil }
         if let existing = read(.vaultKey), existing.count == 32 {
             keySource = .keychain
             return SymmetricKey(data: existing)
@@ -187,12 +201,12 @@ enum Keychain {
         keySource == .keychain ? read(.vaultFingerprint) : readFallback(.vaultFingerprint)
     }
 
-    static func writeFingerprint(_ value: Data) {
-        if keySource == .keychain {
-            write(.vaultFingerprint, value)
-        } else {
-            writeFallback(.vaultFingerprint, value)
-        }
+    @discardableResult
+    static func writeFingerprint(_ value: Data) -> Bool {
+        if fault.fingerprintWriteFails { return false }
+        return keySource == .keychain
+            ? write(.vaultFingerprint, value)
+            : writeFallback(.vaultFingerprint, value)
     }
 
     static func deleteFingerprint() {
