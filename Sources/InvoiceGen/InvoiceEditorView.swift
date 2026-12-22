@@ -123,7 +123,9 @@ struct InvoiceEditorView: View {
         // Beside the title: what state this invoice is in.
         ToolbarItem(placement: .navigation) {
             HStack(spacing: 6) {
-                Picker("Status", selection: $invoice.status) {
+                Picker("Status", selection: Binding(
+                    get: { invoice.status }, set: { store.setStatus($0, on: invoice.id) }
+                )) {
                     ForEach(InvoiceStatus.allCases) { status in
                         Text(status.label).tag(status)
                     }
@@ -781,13 +783,12 @@ struct InvoiceEditorView: View {
                 DecimalField(placeholder: "0", value: $invoice.amountPaid, alignment: .trailing)
                     .frame(width: 80)
                 Button("Mark fully paid") {
-                    invoice.amountPaid = invoice.total
-                    invoice.status = .paid
+                    store.setStatus(.paid, on: invoice.id)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .fixedSize()
-                .disabled(invoice.amountPaid == invoice.total)
+                .disabled(invoice.status == .paid && invoice.amountPaid == invoice.total)
             }
 
             VStack(alignment: .leading, spacing: 6) {

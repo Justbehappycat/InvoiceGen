@@ -674,10 +674,7 @@ final class AppStore: ObservableObject {
     func setStatus(_ status: InvoiceStatus, on id: UUID) {
         guard let index = data.invoices.firstIndex(where: { $0.id == id }) else { return }
         commitHistory()
-        data.invoices[index].status = status
-        if status == .paid {
-            data.invoices[index].amountPaid = data.invoices[index].total
-        }
+        data.invoices[index].setStatus(status)
         commitHistory()
     }
 
@@ -1079,11 +1076,7 @@ final class AppStore: ObservableObject {
         guard !ids.isEmpty else { return }
         commitHistory()
         for index in data.invoices.indices where ids.contains(data.invoices[index].id) {
-            data.invoices[index].status = status
-            // Same rule as the single-invoice path: paid means paid in full.
-            if status == .paid {
-                data.invoices[index].amountPaid = data.invoices[index].total
-            }
+            data.invoices[index].setStatus(status)
         }
         commitHistory()
     }
@@ -1179,7 +1172,12 @@ final class AppStore: ObservableObject {
 
     @MainActor
     func deleteCustomer(id: UUID) {
+        commitHistory()
+        defer { commitHistory() }
         data.customers.removeAll { $0.id == id }
+        for index in data.projects.indices where data.projects[index].customerID == id {
+            data.projects[index].customerID = nil
+        }
         for index in data.invoices.indices where data.invoices[index].customerID == id {
             data.invoices[index].customerID = nil
         }
@@ -1187,6 +1185,21 @@ final class AppStore: ObservableObject {
         // otherwise indistinguishable from "new there", and the next merge
         // would bring the customer straight back.
         CustomerSync.shared.recordDeletion(of: id)
+    }
+
+    /// What deleting a customer takes away, for the question asked first.
+    func customerDeletionWarning(id: UUID) -> String {
+        func count(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+        let billed = data.invoices.filter { $0.customerID == id && !$0.isTrashed }
+        let issued = billed.filter { $0.status != .draft }.count
+        let projects = data.projects.filter { $0.customerID == id }.count
+        var parts: [String] = []
+        if !billed.isEmpty {
+            parts.append("\(count(billed.count, "invoice")) will have an empty Bill To"
+                         + (issued > 0 ? ", including \(issued) already sent or paid." : "."))
+        }
+        if projects > 0 { parts.append("\(count(projects, "project")) will have no client.") }
+        return parts.isEmpty ? "No invoices or projects use this customer." : parts.joined(separator: " ")
     }
 
     // MARK: - Customer sync

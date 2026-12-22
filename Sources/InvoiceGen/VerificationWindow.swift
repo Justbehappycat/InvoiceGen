@@ -20,7 +20,7 @@ struct VerifyInvoiceView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                TextField("IG1-11-4A7C9E2B", text: $entry)
+                TextField("IG1-11-48219073", text: $entry)
                     .font(.system(.body, design: .monospaced))
                     .onSubmit(verify)
                 Button("Verify", action: verify)
@@ -61,7 +61,7 @@ struct VerifyInvoiceView: View {
             panel(
                 icon: "checkmark.seal.fill", tint: .green,
                 title: "Invoice #\(number) is genuine",
-                detail: detailLine(id)
+                detail: detailLine(id) + "\n" + Verification.notCovered
             )
         case .mismatch(let number):
             panel(
@@ -80,8 +80,8 @@ struct VerifyInvoiceView: View {
             panel(
                 icon: "xmark.octagon.fill", tint: .red,
                 title: "That isn't a verification code",
-                detail: "Codes look like IG1-11-4A7C9E2B — the prefix, the invoice number, "
-                    + "and eight hex digits."
+                detail: "Codes look like IG1-11-48219073: the prefix, the invoice number and "
+                    + "eight digits. A scanned barcode is 12 digits."
             )
         case .noPassphrase:
             panel(
@@ -143,7 +143,8 @@ struct VerifyInvoiceView: View {
                 panel(icon: "checkmark.seal.fill", tint: .green,
                       title: "\(report.fileName) is genuine",
                       detail: "The numbers printed on the page reproduce the code the page carries"
-                        + (report.recordFound ? ", and they match the invoice held here." : "."))
+                        + (report.recordFound ? ", and they match the invoice held here. " : ". ")
+                        + Verification.notCovered)
             case .tampered:
                 panel(icon: "exclamationmark.triangle.fill", tint: .red,
                       title: "\(report.fileName) does not match its own code",
@@ -153,7 +154,8 @@ struct VerifyInvoiceView: View {
                 panel(icon: "exclamationmark.circle.fill", tint: .orange,
                       title: "Page is internally consistent, but differs from our copy",
                       detail: report.differencesFromRecord.joined(separator: "; ")
-                        + ". The PDF is intact, so the invoice was probably edited here after it was sent.")
+                        + ". The page still matches its own code, so the invoice was probably edited "
+                        + "here after it was sent. " + Verification.notCovered)
             case .noCode:
                 panel(icon: "barcode.viewfinder", tint: .orange,
                       title: "No verification code on that PDF",

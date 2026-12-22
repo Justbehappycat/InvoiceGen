@@ -24,6 +24,7 @@ enum InvoiceScope: String, CaseIterable, Identifiable {
 
 /// The left column: section switcher plus the invoice or customer list.
 struct SidebarView: View {
+    @State private var customerToDelete: UUID?
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var focus: AppFocus
 
@@ -540,13 +541,13 @@ struct SidebarView: View {
                             section = .invoices
                         }
                         Button("Delete", role: .destructive) {
-                            if focus.customerID == customer.id { focus.customerID = nil }
-                            store.deleteCustomer(id: customer.id)
+                            customerToDelete = customer.id
                         }
                     }
                 }
             }
         .listStyle(.sidebar)
+        .confirmsDeletingCustomer($customerToDelete)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 HStack {

@@ -432,6 +432,17 @@ struct Invoice: Identifiable, Codable, Hashable {
 
     var amountDue: Decimal { (total - amountPaid).rounded(2) }
 
+    /// Paid means paid in full. Leaving Paid takes that back, or the invoice
+    /// would go on showing nothing due and could never be overdue.
+    mutating func setStatus(_ new: InvoiceStatus) {
+        if new == .paid {
+            amountPaid = total
+        } else if status == .paid, amountDue <= 0 {
+            amountPaid = 0
+        }
+        status = new
+    }
+
     var isArchived: Bool { archivedAt != nil }
     var isTrashed: Bool { deletedAt != nil }
     /// The year an archived invoice is filed under.

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CustomerDetailView: View {
+    @State private var customerToDelete: UUID?
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var focus: AppFocus
     @Binding var customer: Customer
@@ -121,9 +122,7 @@ struct CustomerDetailView: View {
                     }
                     Spacer()
                     Button(role: .destructive) {
-                        let id = customer.id
-                        focus.customerID = nil
-                        store.deleteCustomer(id: id)
+                        customerToDelete = customer.id
                     } label: {
                         Label("Delete customer", systemImage: "trash")
                     }
@@ -134,7 +133,37 @@ struct CustomerDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle(customer.displayName)
+        .confirmsDeletingCustomer($customerToDelete)
         .onAppear { focus.customerID = customer.id }
         .onDisappear { store.sortCustomers() }
+    }
+}
+
+extension View {
+    /// Asks before deleting the customer in `id`, saying which invoices lose it.
+    func confirmsDeletingCustomer(_ id: Binding<UUID?>) -> some View {
+        modifier(CustomerDeletionPrompt(id: id))
+    }
+}
+
+private struct CustomerDeletionPrompt: ViewModifier {
+    @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var focus: AppFocus
+    @Binding var id: UUID?
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            "Delete \(store.customer(id: id)?.displayName ?? "this customer")?",
+            isPresented: Binding(get: { id != nil }, set: { if !$0 { id = nil } }),
+            presenting: id
+        ) { id in
+            Button("Delete", role: .destructive) {
+                if focus.customerID == id { focus.customerID = nil }
+                store.deleteCustomer(id: id)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { id in
+            Text(store.customerDeletionWarning(id: id))
+        }
     }
 }

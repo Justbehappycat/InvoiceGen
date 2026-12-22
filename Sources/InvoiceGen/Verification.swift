@@ -144,6 +144,10 @@ enum Verification {
         return "\(prefix)-\(number)-\(signature)"
     }
 
+    /// Said beside every "genuine", because the code signs four things only.
+    static let notCovered = "Only the invoice number, date, item count and total are checked. "
+        + "Payment details and the rest of the page are not, so check the account before paying."
+
     enum Result: Equatable {
         case valid(invoiceID: UUID, number: String)
         /// The code is well-formed but doesn't match the invoice we hold.
@@ -159,6 +163,9 @@ enum Verification {
     static func verify(_ scanned: String, in data: AppData, key: SymmetricKey?) -> Result {
         guard let key else { return .noPassphrase }
         let trimmed = scanned.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if trimmed.count == 12, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            return verify(barcode: trimmed, in: data, key: key)
+        }
         let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false)
         // Invoice numbers may themselves contain dashes, so only the first and
         // last components are fixed.
@@ -167,15 +174,26 @@ enum Verification {
         let number = parts[1..<(parts.count - 1)].joined(separator: "-")
         guard signature.count == 8, signature.allSatisfy(\.isNumber) else { return .malformed }
 
-        guard let invoice = data.invoices.first(where: { $0.number.uppercased() == number }) else {
-            return .unknownInvoice(number: number)
+        let named = data.invoices.filter { $0.number.uppercased() == number }
+        guard !named.isEmpty else { return .unknownInvoice(number: number) }
+        guard let invoice = named.first(where: { code(for: $0, key: key).hasSuffix("-" + signature) }) else {
+            return .mismatch(number: number)
         }
-        let expected = code(for: invoice, key: key).split(separator: "-").last.map(String.init) ?? ""
-        // Constant-time-ish compare; the signature is public anyway, but the
-        // habit costs nothing.
-        let match = expected.count == signature.count
-            && zip(expected.utf8, signature.utf8).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
-        return match ? .valid(invoiceID: invoice.id, number: invoice.number) : .mismatch(number: number)
+        return .valid(invoiceID: invoice.id, number: invoice.number)
+    }
+
+    /// What a scanner types: the bars hold the last four digits of the invoice
+    /// number and the signature, not the code printed under them.
+    private static func verify(barcode: String, in data: AppData, key: SymmetricKey) -> Result {
+        let payloads = data.invoices.map { ($0, barcodePayload(for: code(for: $0, key: key))) }
+        if let (invoice, _) = payloads.first(where: { $0.1 == barcode }) {
+            return .valid(invoiceID: invoice.id, number: invoice.number)
+        }
+        let digits = barcode.prefix(4)
+        let near = payloads.filter { $0.1.prefix(4) == digits }.map(\.0.number)
+        let bare = String(digits.drop { $0 == "0" })
+        guard let first = near.first else { return .unknownInvoice(number: bare.isEmpty ? "0" : bare) }
+        return .mismatch(number: near.count == 1 ? first : bare.isEmpty ? "0" : bare)
     }
 
     // MARK: - Barcode

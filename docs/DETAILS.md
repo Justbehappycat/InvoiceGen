@@ -239,7 +239,8 @@ unconfigured or plain-http address refuses to publish at all.
   same passphrase reproduces every past code.
 - Verify with ⇧⌘V: scan the barcode (a handheld scanner types like a keyboard)
   or type the code. The app recomputes the signature from its own copy and
-  reports genuine, mismatched, unknown, or malformed.
+  reports genuine, mismatched, unknown, or malformed. The scanner types the 12
+  digits in the bars; the code printed below them works too.
 - **Verify a PDF on its own terms** — "Choose PDF…" reads the bars, then reads
   the invoice number, date, item count and total *off the page* and recomputes
   the signature from those. So a PDF whose printed total was edited while the
@@ -248,6 +249,12 @@ unconfigured or plain-http address refuses to publish at all.
   drift separately: an intact sheet that no longer matches your copy means the
   invoice was edited after it was sent, which is a different problem from a
   forged sheet.
+- Every "genuine" says what it doesn't cover: payment details aren't signed, so
+  a swapped account number is not caught.
+- Invoice numbers can hold spaces, slashes and underscores. A PDF's text drops
+  underscores and wraps long numbers, so spellings are compared without them;
+  one the page cuts short is "couldn't check", never "tampered".
+  `--selftest-accuracy` covers this, and that Paid and the amounts agree.
 - The signed date is the invoice's *local* calendar date, matching what the
   sheet prints. Signing a UTC day would have made an evening invoice sign
   tomorrow's date and every PDF check come back a false mismatch.

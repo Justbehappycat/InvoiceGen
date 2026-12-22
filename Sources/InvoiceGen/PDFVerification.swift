@@ -66,8 +66,9 @@ enum PDFVerifier {
                currencyCode: store.data.business.currencyCode)
     }
 
+    /// `readsBars: false` checks the text alone, which is quick; the bars take seconds.
     static func verify(url: URL, key: SymmetricKey?, invoices: [Invoice],
-                       currencyCode: String = "USD") -> PDFVerificationReport {
+                       currencyCode: String = "USD", readsBars: Bool = true) -> PDFVerificationReport {
         var report = PDFVerificationReport()
         report.fileName = url.lastPathComponent
 
@@ -80,12 +81,24 @@ enum PDFVerifier {
             .compactMap { document.page(at: $0)?.string }
             .joined(separator: "\n")
 
-        report.scannedCode = scanBarcode(in: document)
-        report.printedCode = printedCode(in: text)
-        report.number = value(after: "Invoice Number:", in: text)
+        report.scannedCode = readsBars ? scanBarcode(in: document) : nil
         report.date = printedDate(in: text)
         report.quantity = printedQuantity(in: text)
         report.total = printedTotal(in: text)
+        let signed = printedCode(in: text)
+        let numbers = printedNumbers(in: text, signed: signed?.number, invoices: invoices)
+        // Several spellings only when the page can't tell them apart (a line
+        // break may or may not have been a space); the signature can.
+        report.number = numbers.first { number in
+            guard let key, let signed, let date = report.date, let quantity = report.quantity,
+                  let total = report.total else { return false }
+            return Verification.code(number: number, date: date, quantity: quantity, total: total, key: key)
+                .hasSuffix("-" + signed.signature)
+        } ?? numbers.first
+        report.printedCode = signed.map { signed in
+            let same = report.number.map { bare($0) == bare(signed.number) } ?? false
+            return "\(Verification.prefix)-\(same ? report.number! : signed.number)-\(signed.signature)"
+        }
 
         if report.scannedCode == nil {
             report.notes.append("No barcode could be read from the page"
@@ -98,7 +111,7 @@ enum PDFVerifier {
         // The bars carry a numeric payload; the footer carries the readable
         // code, and that is what the rest of the checks work from.
         guard let code = report.printedCode ?? report.scannedCode else { return report }
-        if let agreement = readOwnMark(document: document, expecting: code),
+        if readsBars, let agreement = readOwnMark(document: document, expecting: code),
            agreement >= Self.stripeMatchThreshold {
             report.stripeAgreement = agreement
             report.notes.append(String(
@@ -117,7 +130,9 @@ enum PDFVerifier {
             let expected = Verification.code(
                 number: number, date: date, quantity: quantity, total: total, key: key
             )
-            report.pageIsSelfConsistent = (expected == code)
+            // With no printed code there are only the bars, which are digits.
+            report.pageIsSelfConsistent = report.printedCode != nil
+                ? expected == code : Verification.barcodePayload(for: expected) == code
         } else {
             var missing: [String] = []
             if report.number == nil { missing.append("invoice number") }
@@ -130,7 +145,9 @@ enum PDFVerifier {
 
         // Second opinion: the copy we hold.
         if let number = report.number,
-           let record = invoices.first(where: { $0.number == number }) {
+           let record = invoices.first(where: {
+               $0.number == number && key.verifies(code, for: $0)
+           }) ?? invoices.first(where: { $0.number == number }) {
             report.recordFound = true
             if let total = report.total, total != record.total {
                 report.differencesFromRecord.append(
@@ -220,13 +237,34 @@ enum PDFVerifier {
         return nil
     }
 
-    private static func printedCode(in text: String) -> String? {
-        firstMatch("Verification\\s+(\(Verification.prefix)-[A-Za-z0-9-]+)", in: text)
+    /// The footer's code. The number in it can hold anything, and a long one wraps.
+    private static func printedCode(in text: String) -> (number: String, signature: String)? {
+        guard let raw = firstMatch("Verification\\s+\(Verification.prefix)-(.{0,300}?-[0-9]{8})\\s*·", in: text,
+                                   options: .dotMatchesLineSeparators) else { return nil }
+        return (String(raw.dropLast(9)), String(raw.suffix(8)))
     }
 
-    private static func value(after label: String, in text: String) -> String? {
-        let escaped = NSRegularExpression.escapedPattern(for: label)
-        return firstMatch("\(escaped)\\s*([^\\s]+)", in: text)
+    /// A PDF's text loses underscores and turns a wrapped line's space into a
+    /// line break, so spellings are compared without either.
+    private static func bare(_ number: String) -> String {
+        number.filter { !$0.isWhitespace && $0 != "_" }
+    }
+
+    /// The number beside "Invoice Number:", in every spelling it could have had,
+    /// or empty when it can't be read for certain. A number that plainly isn't
+    /// the signed one is returned as it stands, so the check fails on it.
+    private static func printedNumbers(in text: String, signed: String?, invoices: [Invoice]) -> [String] {
+        guard let block = firstMatch(
+            "Invoice Number:(.{0,300}?)(?:P\\.O\\.\\s*/\\s*S\\.O\\.\\s+Number:|Invoice Date:)",
+            in: text, options: .dotMatchesLineSeparators), !block.isEmpty else { return [] }
+        if let signed, bare(signed) == bare(block) {
+            return [signed.replacingOccurrences(of: "\n", with: ""),
+                    signed.replacingOccurrences(of: "\n", with: " ")]
+                + invoices.map(\.number).filter { bare($0) == bare(signed) }
+        }
+        // Cut short by the page, or wrapped with something else in between.
+        guard !block.contains("…"), !block.contains("\n") else { return [] }
+        return [block]
     }
 
     private static func printedDate(in text: String) -> Date? {
@@ -254,12 +292,21 @@ enum PDFVerifier {
         return Decimal(string: raw.replacingOccurrences(of: ",", with: ""))
     }
 
-    private static func firstMatch(_ pattern: String, in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]),
+    private static func firstMatch(_ pattern: String, in text: String,
+                                   options: NSRegularExpression.Options = .anchorsMatchLines) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               match.numberOfRanges > 1,
               let range = Range(match.range(at: 1), in: text)
         else { return nil }
         return String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private extension SymmetricKey {
+    /// Two invoices can share a number; this picks the one the code was made for.
+    func verifies(_ code: String, for invoice: Invoice) -> Bool {
+        let own = Verification.code(for: invoice, key: self)
+        return own == code || Verification.barcodePayload(for: own) == code
     }
 }
