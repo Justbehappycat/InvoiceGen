@@ -85,7 +85,7 @@ enum VaultStateTests {
         guard dataURL.deletingLastPathComponent().path
                 != AppStore.realDataURL().deletingLastPathComponent().path else { return 1 }
         policy(); verified(); opening(); empty(); keyUnavailable(); tampered()
-        fingerprintFailure(); unreadableFile(); quitting(); alerts(); banner()
+        fingerprintFailure(); unreadableFile(); restoring(); quitting(); alerts(); banner()
         print(failures == 0 ? "all vault-state checks passed" : "\(failures) FAILED")
         return failures == 0 ? 0 : 1
     }
@@ -326,6 +326,71 @@ enum VaultStateTests {
                   store.data.business.name == "Test Business" && store.notice == nil
                     && accounts(store.data.invoices[0].paymentMethods) == ["REAL-111"])
         }
+    }
+
+    private static func restoring() {
+        print("restoring a backup:")
+        var store = fresh()
+        let folder = dataURL.deletingLastPathComponent()
+        func kept(_ prefix: String) -> [URL] {
+            ((try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent.hasPrefix(prefix + ".before-restore-") }
+        }
+        let outside = files.temporaryDirectory.appendingPathComponent("ig-restore-\(UUID().uuidString)")
+        try! files.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: outside) }
+        let backup = outside.appendingPathComponent("backup.json")
+        try! store.exportBackup(to: backup)
+
+        let before = store.data
+        for (name, text) in [("an empty object", "{}"), ("another app's JSON", #"{"name":"x","invoices":3}"#),
+                             ("a list", "[]"), ("half a file", String(try! String(contentsOf: backup, encoding: .utf8).prefix(400))),
+                             ("a damaged invoice", #"{"business":{},"invoices":[7]}"#)] {
+            let file = outside.appendingPathComponent("bad.json")
+            try! Data(text.utf8).write(to: file)
+            var refused = false
+            do { try store.importBackup(from: file) } catch { refused = error is BackupError }
+            check("\(name) is refused and changes nothing", refused && store.data == before && kept("data").isEmpty)
+        }
+
+        // Work done since the backup, with details only the vault holds.
+        var extra = store.data.invoices[0]
+        extra.id = UUID(); extra.number = "SINCE-BACKUP"; extra.paymentMethods = [method("LATER-222")]
+        store.data.invoices.append(extra)
+        let current = store.data
+        let alert = RestorePrompt.confirmation(for: try! AppStore.readBackup(from: backup), store: store)
+        check("the question says what is replaced, and Return cancels",
+              alert.informativeText.contains("The backup has 1 invoice,") && alert.informativeText.contains("This Mac has 2 invoices,")
+                && alert.buttons.map(\.title) == ["Replace", "Cancel"] && alert.buttons[1].keyEquivalent == "\r"
+                && alert.buttons[0].keyEquivalent.isEmpty)
+
+        try? store.importBackup(from: backup)
+        check("the backup replaces the data", store.data.invoices.count == 1 && !onDisk("SINCE-BACKUP"))
+        let copy = kept("data").first
+        let copied = copy.flatMap { try? AppStore.readBackup(from: $0) }
+        check("the replaced data is kept, unsaved edits included",
+              kept("data").count == 1 && copied?.invoices.map(\.number).contains("SINCE-BACKUP") == true)
+        check("without payment details in plain text",
+              copy.flatMap { try? String(contentsOf: $0, encoding: .utf8) }?.contains("LATER-222") == false)
+        check("and the vault is kept, encrypted", kept("vault").count == 1)
+        store.undo()
+        check("one undo brings everything back, payment details too", store.data == current)
+        store = launch()
+        check("and it is still there after a relaunch",
+              store.data.invoices.count == 2 && accounts(store.data.invoices[1].paymentMethods) == ["LATER-222"])
+
+        try! files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        let untouched = store.data
+        var refused = false
+        do { try store.importBackup(from: backup) } catch BackupError.noSafetyCopy { refused = true } catch {}
+        try! files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        check("no room for a copy: nothing is replaced", refused && store.data == untouched)
+
+        try! Data("{ broken".utf8).write(to: dataURL)
+        store = launch()
+        try? store.importBackup(from: backup)
+        check("after an unreadable file, undo can't bring back a blank app",
+              store.data.business.name == "Test Business" && !store.canUndo)
     }
 
     private static func quitting() {

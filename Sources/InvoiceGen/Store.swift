@@ -1278,11 +1278,51 @@ final class AppStore: ObservableObject {
             .write(to: url, options: .atomic)
     }
 
-    func importBackup(from url: URL) throws {
+    /// Reads a backup without touching anything. `AppData` fills in whatever is
+    /// missing, so without the check any JSON file at all would "restore" as an
+    /// empty app. Every backup ever written has these two.
+    static func readBackup(from url: URL) throws -> AppData {
         let raw = try Data(contentsOf: url)
+        guard let json = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
+              json["business"] is [String: Any], json["invoices"] is [Any]
+        else { throw BackupError.notABackup }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let restored = try decoder.decode(AppData.self, from: raw)
+        do { return try decoder.decode(AppData.self, from: raw) } catch { throw BackupError.damaged }
+    }
+
+    /// Keeps what a restore is about to replace: data.json as it would be saved
+    /// now, and the vault still encrypted. If it can't be kept, nothing is replaced.
+    private func keepCopyBeforeRestore() throws {
+        guard !AppStore.isUICheck else { return }
+        // An unreadable data.json was already copied at launch, and what is in
+        // memory then isn't the user's data.
+        if let unreadableFile {
+            guard unreadableFile.copy == nil else { return }
+            try FileManager.default.copyItem(at: fileURL, to: AppStore.asideURL(for: fileURL, label: "before-restore"))
+            return
+        }
+        saveNow()
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(diskCopy(sealed: !secretsUnprotected))
+                .write(to: AppStore.asideURL(for: fileURL, label: "before-restore"), options: .atomic)
+            let vault = PaymentVault.shared.vaultURL
+            if FileManager.default.fileExists(atPath: vault.path) {
+                try FileManager.default.copyItem(at: vault, to: AppStore.asideURL(for: vault, label: "before-restore"))
+            }
+        } catch { throw BackupError.noSafetyCopy(error.localizedDescription) }
+    }
+
+    func importBackup(from url: URL) throws { try restore(AppStore.readBackup(from: url)) }
+
+    /// Replaces everything with a backup, as one undo step.
+    func restore(_ restored: AppData) throws {
+        try keepCopyBeforeRestore()
+        commitHistory()
+        let hadNothingToUndoTo = unreadableFile != nil
         // A restore is an explicit user action, long after launch: the vault is
         // already open and the Keychain read is warm.
         let contents = PaymentVault.shared.load()
@@ -1301,7 +1341,26 @@ final class AppStore: ObservableObject {
         secretsLoaded = true
         if notice == .unreadableData { notice = nil }
         if !setAsideDetails.isEmpty { raise(.vaultTrouble) }
+        commitHistory()
+        if hadNothingToUndoTo {
+            // Undo would swap the backup for the blank app shown until now.
+            undoStack.removeAll()
+            redoStack.removeAll()
+            refreshHistoryFlags()
+        }
         saveNow()
+    }
+}
+
+enum BackupError: LocalizedError, Equatable {
+    case notABackup, damaged, noSafetyCopy(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notABackup: "This file isn't an InvoiceGen backup."
+        case .damaged: "This backup is damaged and can't be read."
+        case .noSafetyCopy(let reason): "Your current data couldn't be copied first, so nothing was replaced. \(reason)"
+        }
     }
 }
 

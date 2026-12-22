@@ -2263,12 +2263,7 @@ struct InvoiceGenApp: App {
     }
 
     private func restore() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            try? store.importBackup(from: url)
-        }
+        RestorePrompt.run(store: store)
     }
 }
 

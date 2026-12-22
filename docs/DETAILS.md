@@ -313,6 +313,11 @@ unconfigured or plain-http address refuses to publish at all.
 - A `data.json` that exists but can't be read is copied to
   `data.unreadable-<date>.json` and left alone, and nothing is saved until a
   backup is restored. Only a missing file starts from the sample data.
+- Restoring checks that the file is an InvoiceGen backup, says what it replaces
+  and asks first. The replaced data is kept as `data.before-restore-<date>.json`
+  (with payment details only if data.json itself had to hold them) and
+  `vault.before-restore-<date>.dat` (still encrypted);
+  if they can't be written, nothing is replaced. One Undo reverses a restore.
 - Quitting writes an edit still waiting out the save delay, and so does the
   updater before it starts the new copy.
 - Every `--selftest-*` run gets a throwaway data directory **and** throwaway

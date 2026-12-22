@@ -33,6 +33,64 @@ enum BackupPrompt {
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "InvoiceGen-Backup-\(Fmt.fileDate(Date())).json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        try? store.exportBackup(to: url, includePaymentDetails: includeSecrets)
+        do {
+            try store.exportBackup(to: url, includePaymentDetails: includeSecrets)
+        } catch {
+            RestorePrompt.report("The backup wasn't saved.", error)
+        }
+    }
+}
+
+/// Restoring replaces everything, so it says what is in the file and what it
+/// replaces, and waits for a yes.
+@MainActor
+enum RestorePrompt {
+    static func run(store: AppStore) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let backup = try AppStore.readBackup(from: url)
+            guard confirmation(for: backup, store: store).runModal() == .alertFirstButtonReturn else { return }
+            try store.restore(backup)
+        } catch {
+            report("The backup wasn't restored.", error)
+        }
+    }
+
+    static func confirmation(for backup: AppData, store: AppStore) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Replace all your data with this backup?"
+        let current = store.unreadableFile == nil
+            ? "This Mac has \(summary(store.data)). All of it will be replaced."
+            : "It replaces the data file that couldn't be read."
+        alert.informativeText = """
+        The backup has \(summary(backup)).
+
+        \(current)
+
+        A copy of the current data is kept in the same folder as your data file.
+        """
+        let replace = alert.addButton(withTitle: "Replace")
+        replace.hasDestructiveAction = true
+        replace.keyEquivalent = ""
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        return alert
+    }
+
+    static func summary(_ data: AppData) -> String {
+        func count(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+        return [count(data.invoices.count, "invoice"), count(data.customers.count, "customer"),
+                count(data.projects.count, "project")].formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+    }
+
+    static func report(_ title: String, _ error: Error) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
     }
 }
