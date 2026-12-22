@@ -27,10 +27,11 @@ struct CatalogView: View {
                 if !store.data.templates.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Invoice templates").font(.headline)
-                        ForEach($store.data.templates) { $template in
+                        ForEach(store.data.templates) { template in
+                            let templateBinding = $store.data.templates.element(template)
                             GroupBox {
                                 HStack(spacing: 10) {
-                                    TextField("Template name", text: $template.name)
+                                    TextField("Template name", text: templateBinding.name)
                                     Text("\(template.items.count) item\(template.items.count == 1 ? "" : "s")")
                                         .foregroundStyle(.secondary)
                                     Text("Net \(template.paymentTermDays)")
@@ -66,12 +67,13 @@ struct CatalogView: View {
                         .padding(.vertical, 30)
                         .frame(maxWidth: .infinity)
                 } else {
-                    ForEach($store.data.catalog) { $item in
+                    ForEach(store.data.catalog) { item in
+                        let itemBinding = $store.data.catalog.element(item)
                         GroupBox {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 10) {
-                                    TextField("Item name", text: $item.title)
-                                    DecimalField(placeholder: "0", value: $item.price,
+                                    TextField("Item name", text: itemBinding.title)
+                                    DecimalField(placeholder: "0", value: itemBinding.price,
                                                  alignment: .trailing)
                                         .frame(width: 100)
                                     Text(store.data.business.currencyCode)
@@ -83,10 +85,10 @@ struct CatalogView: View {
                                     .labelStyle(.iconOnly)
                                     .buttonStyle(.borderless)
                                 }
-                                TextField("Description (optional)", text: $item.details, axis: .vertical)
+                                TextField("Description (optional)", text: itemBinding.details, axis: .vertical)
                                     .lineLimit(1...4)
                                     .font(.callout)
-                                Toggle("Taxable", isOn: $item.taxable)
+                                Toggle("Taxable", isOn: itemBinding.taxable)
                                     .toggleStyle(.checkbox)
                                     .font(.callout)
                             }

@@ -52,7 +52,8 @@ struct PaymentMethodsEditor: View {
         }
     }
 
-    private var editor: some View {
+    /// Not private: the UI suite shows it without anyone unlocking anything.
+    var editor: some View {
         VStack(alignment: .leading, spacing: 10) {
             if methods.isEmpty {
                 Text("No payment methods yet — add one and it appears on the invoice under “How to Pay”.")
@@ -60,9 +61,9 @@ struct PaymentMethodsEditor: View {
                     .foregroundStyle(.secondary)
             }
 
-            ForEach($methods) { $method in
+            ForEach(methods) { method in
                 PaymentMethodRow(
-                    method: $method,
+                    method: $methods.element(method),
                     showEnableToggle: showEnableToggles,
                     onDelete: { methods.removeAll { $0.id == method.id } }
                 )
@@ -164,7 +165,8 @@ private struct PaymentMethodRow: View {
                 .accessibilityLabel("More options for \(method.displayTitle)")
             }
 
-            ForEach($method.fields) { $field in
+            ForEach(method.fields) { field in
+                let fieldBinding = $method.fields.element(field)
                 HStack(spacing: 8) {
                     // Required rows keep a fixed label and cannot be removed —
                     // leaving the value blank is fine, losing the field is not.
@@ -173,11 +175,11 @@ private struct PaymentMethodRow: View {
                             .frame(width: 130, alignment: .leading)
                             .foregroundStyle(.secondary)
                     } else {
-                        TextField("Label", text: $field.label)
+                        TextField("Label", text: fieldBinding.label)
                             .frame(width: 130)
                     }
 
-                    TextField(method.kind.hint(for: field.label), text: $field.value)
+                    TextField(method.kind.hint(for: field.label), text: fieldBinding.value)
 
                     Button {
                         method.fields.removeAll { $0.id == field.id }

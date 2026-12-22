@@ -93,6 +93,51 @@ enum UIRegression {
         check("removing lines from the open invoice", true)
         store.data.invoices = store.data.invoices.map { $0.id == long.id ? long : $0 }
         settle()
+
+        // The other editable lists, each losing rows while it is on screen.
+        func show(_ view: some View) {
+            window.contentView = NSHostingView(rootView: view.environmentObject(store).environmentObject(focus))
+            settle()
+        }
+        let saved = (store.data.catalog, store.data.templates)
+        store.data.catalog = (1...4).map { n in var i = CatalogItem(); i.title = "Saved \(n)"; return i }
+        store.data.templates = (1...4).map { n in var t = InvoiceTemplate(); t.name = "Template \(n)"; return t }
+        show(CatalogView())
+        store.data.catalog.removeFirst(3)
+        store.data.templates.removeFirst(3)
+        settle()
+        check("removing saved items and templates", true)
+        (store.data.catalog, store.data.templates) = saved
+
+        final class Box: ObservableObject { @Published var methods = [PaymentMethod.make(.bank), .make(.wire), .make(.bank)] }
+        struct Host: View {
+            @ObservedObject var box: Box
+            var body: some View { PaymentMethodsEditor(methods: $box.methods).editor }
+        }
+        let box = Box()
+        show(Host(box: box))
+        box.methods[0].fields.removeAll()
+        settle()
+        box.methods.removeFirst(2)
+        settle()
+        check("removing payment methods and their fields", true)
+
+        var draft = ContractImport.Draft()
+        draft.milestones = [100, 20, 3].map { Milestone(deliverable: "Part", amount: $0, dueDate: Date()) }
+        show(ContractImportView(reviewing: draft, sourceName: "sample.pdf"))
+        let app = AXUIElementCreateApplication(getpid())
+        func press() -> Bool {
+            guard let button = find(in: app, { role, name, _ in role == "AXButton" && name == "Remove payment" })
+            else { return false }
+            AXUIElementPerformAction(button, kAXPressAction as CFString)
+            settle()
+            return true
+        }
+        func shows(_ total: String) -> Bool {
+            find(in: app, { _, name, value in name.contains(total) || value.contains(total) }) != nil
+        }
+        check("an import's total is on screen", shows("123.00"))
+        check("removing payments from an import updates its total", press() && shows("23.00") && !shows("123.00") && press() && press())
         window.orderOut(nil)
     }
 

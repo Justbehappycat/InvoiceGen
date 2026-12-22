@@ -54,8 +54,12 @@ enum ContractImport {
         var customerPhone: String = ""
         var customerAddress = Address()
         var projectTitle: String = ""
-        var contractTotal: Decimal = 0
-        var paymentTermDays: Int = 30
+        /// Always what the payments add up to, so removing or editing one in
+        /// the sheet moves it. The model is never asked for it.
+        var contractTotal: Decimal { milestones.reduce(0) { $0 + $1.amount } }
+        /// How long the client has to pay, as the contract states it: "15
+        /// days". Empty when it doesn't. Kept in the project's notes.
+        var paymentTerms: String = ""
         var milestones: [Milestone] = []
         /// Lines the model produced that could not be parsed into a milestone.
         /// Shown to the user rather than silently dropped.
@@ -382,6 +386,49 @@ enum ContractImport {
         return Array(Set(all))
     }
 
+    /// The unit in what follows an amount: "per day", "/hr", "for each day",
+    /// "per 10-hour day". Nil when the amount isn't charged by time.
+    private static func unitFollowing(_ text: String) -> String? {
+        let after = text.lowercased()
+        let pattern = #"^\s*(?:usd\s*)?(?:/\s*|(?:for\s+)?(?:per|an?|each|every)\s+)(?:(?:\d+[- ]hour|shoot(?:ing)?|work(?:ing)?|edit(?:ing)?|full)\s+)?(days?|hours?|hrs?|weeks?|wk|months?|mo)(?![-'’\w])"#
+        if let r = after.range(of: pattern, options: .regularExpression) {
+            return normalizedUnit(after[r].split(whereSeparator: { " /".contains($0) }).last.map(String.init) ?? "")
+        }
+        if let r = after.range(of: #"^\s*(daily|hourly|weekly|monthly)\b"#, options: .regularExpression) {
+            return normalizedUnit(after[r].trimmingCharacters(in: .whitespaces))
+        }
+        return nil
+    }
+
+    /// How long the client has to pay, where a sentence about paying says so:
+    /// "net 15", "paid within fifteen (15) days", "10 business days". Read by
+    /// the app, since the model answers 30 when it finds nothing. With several
+    /// different ones, only the model's choice is used, and otherwise none.
+    static func statedTerms(in text: String, likely: Int = 0) -> String {
+        let flat = text.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }.joined(separator: " ").lowercased()
+        let about = #"\b(?:pay|pays|paid|payable|payments?|invoices?)\b"#
+        let patterns = [#"\bnet[- ]?(\d{1,3})\b()"#,
+                        #"\b(?:within|in)\s+(?:[a-z-]+\s+)?\(?(\d{1,3})\)?\s+(business |working )?(?:calendar )?days?\b"#]
+        var found: [(days: Int, text: String)] = []
+        for sentence in flat.components(separatedBy: CharacterSet(charactersIn: ".;"))
+        where sentence.range(of: about, options: .regularExpression) != nil {
+            for pattern in patterns {
+                guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+                for match in regex.matches(in: sentence, range: NSRange(sentence.startIndex..., in: sentence)) {
+                    guard let r = Range(match.range(at: 1), in: sentence), let days = Int(sentence[r]),
+                          (1...365).contains(days) else { continue }
+                    let kind = Range(match.range(at: 2), in: sentence).map { String(sentence[$0]) } ?? ""
+                    let terms = "\(days) \(kind)day\(days == 1 ? "" : "s")"
+                    if !found.contains(where: { $0.text == terms }) { found.append((days, terms)) }
+                }
+            }
+        }
+        if found.count == 1 { return found[0].text }
+        let chosen = found.filter { $0.days == likely }
+        return chosen.count == 1 ? chosen[0].text : ""
+    }
+
     /// The unit each mention of this amount is charged by -- nil where it is
     /// a fixed sum. "$275 per day", "$75/hr", "a day rate of $500" are rates;
     /// "$2,100 flat fee" is not.
@@ -397,19 +444,14 @@ enum ContractImport {
             for match in regex.matches(in: lowered as String, range: NSRange(location: 0, length: lowered.length)) {
                 let afterStart = match.range.location + match.range.length
                 let after = lowered.substring(with: NSRange(location: afterStart,
-                                                            length: min(24, lowered.length - afterStart)))
+                                                            length: min(40, lowered.length - afterStart)))
                 let beforeStart = max(0, match.range.location - 30)
                 let before = lowered.substring(with: NSRange(location: beforeStart,
                                                              length: match.range.location - beforeStart))
-                var unit: String?
-                if let r = after.range(of: #"^\s*(?:usd\s*)?(?:/\s*|per\s+|an?\s+|each\s+)(days?|hours?|hrs?|weeks?|wk|months?|mo)\b"#,
-                                       options: .regularExpression) {
-                    let word = after[r].split(whereSeparator: { " /".contains($0) }).last.map(String.init) ?? ""
-                    unit = normalizedUnit(word)
-                } else if let r = after.range(of: #"^\s*(daily|hourly|weekly|monthly)\b"#, options: .regularExpression) {
-                    unit = normalizedUnit(after[r].trimmingCharacters(in: .whitespaces))
-                } else if let r = before.range(of: #"\b(day|daily|hourly|hour|weekly|week|monthly)\s+rate\b[^$\d]{0,14}$"#,
-                                               options: .regularExpression) {
+                let past = after.range(of: #"^\s*(?:usd\s*)?flat(?:\s+(?:fee|rate))?"#, options: .regularExpression)
+                var unit = unitFollowing(after) ?? past.flatMap { unitFollowing(String(after[$0.upperBound...])) }
+                if unit == nil, let r = before.range(of: #"\b(day|daily|hourly|hour|weekly|week|monthly)\s+rate\b[^$\d]{0,14}$"#,
+                                               options: .regularExpression), !before[r].contains("fee") {
                     unit = normalizedUnit(String(before[r].split(separator: " ").first ?? ""))
                 }
                 units.append(unit)
@@ -425,11 +467,21 @@ enum ContractImport {
     static func flatFees(in text: String) -> [(amount: Decimal, deliverable: String)] {
         let flat = text.components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }.joined(separator: " ")
-        let pattern = #"(?i)\$?\s?(\d[\d,]*(?:\.\d{2})?)\s*(?:usd\s*)?(?:flat(?:\s+(?:fee|rate))?|lump[- ]sum)(?:\s+(?:fee|payment))?\s*(?:\(([^)]{1,80})\)|for\s+(?:the\s+)?([^.;,()$]{3,60}))?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let amount = #"(\d[\d,]*(?:\.\d{2})?)"#
+        // Either way round: "$3,000 flat fee", "a flat fee of $3,000".
+        let forms = [#"\$?\s?"# + amount + #"\s*(?:usd\s*)?(?:flat(?:\s+(?:fee|rate))?|lump[- ]sum)(?:\s+(?:fee|payment))?"#,
+                     #"(?:flat\s+(?:\w+\s+)?(?:fee|rate)|lump[- ]sum(?:\s+(?:fee|payment))?)\s*(?:of|is|:)?\s*(?:usd\s*)?\$\s?"# + amount]
+        let name = #"\s*(?:\(([^)]{1,80})\)|for\s+(?:the\s+)?([^.;,()$]{3,60}))?"#
+        var matches: [NSTextCheckingResult] = []
+        for form in forms {
+            guard let regex = try? NSRegularExpression(pattern: "(?i)" + form + name) else { continue }
+            matches += regex.matches(in: flat, range: NSRange(flat.startIndex..., in: flat))
+        }
         var found: [(Decimal, String)] = []
-        for match in regex.matches(in: flat, range: NSRange(flat.startIndex..., in: flat)) {
+        for match in matches.sorted(by: { $0.range.location < $1.range.location }) {
             guard let r = Range(match.range(at: 1), in: flat), let amount = parseAmount(String(flat[r])) else { continue }
+            // "A flat rate of $500 per day" is a day rate.
+            guard rateUnits(of: amount, in: flat).contains(where: { $0 == nil }) else { continue }
             var name = "Flat fee"
             for group in [2, 3] {
                 if let g = Range(match.range(at: group), in: flat) {
@@ -533,8 +585,7 @@ enum ContractImport {
             ?? (nearClient ? answered : "")
 
         draft.projectTitle = extracted.projectTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft.paymentTermDays = (1...365).contains(extracted.paymentTermDays)
-            ? extracted.paymentTermDays : 30
+        draft.paymentTerms = source.map { statedTerms(in: $0, likely: extracted.paymentTermDays) } ?? ""
 
         // Rates first: they are checked against the contract, and a payment
         // the model listed that the contract charges by the day is one too.
@@ -595,14 +646,14 @@ enum ContractImport {
         }
         // Dated ones in date order, then the undated in the contract's order.
         let order = Dictionary(uniqueKeysWithValues: draft.milestones.enumerated().map { ($1.id, $0) })
+        // Copied out: the sort is changing `draft`, so reading it here traps.
+        let undated = draft.undated
         draft.milestones.sort { a, b in
-            let aOpen = draft.undated.contains(a.id), bOpen = draft.undated.contains(b.id)
+            let aOpen = undated.contains(a.id), bOpen = undated.contains(b.id)
             if aOpen != bOpen { return bOpen }
             if !aOpen, a.dueDate != b.dueDate { return a.dueDate < b.dueDate }
             return order[a.id, default: 0] < order[b.id, default: 0]
         }
-        // Summed here, from parsed Decimals. The model is never asked for it.
-        draft.contractTotal = draft.milestones.reduce(0) { $0 + $1.amount }
         return draft
     }
 

@@ -1656,9 +1656,19 @@ struct InvoiceGenApp: App {
                     && draft.undated == [draft.milestones[2].id])
             check("lists the one it refused", draft.discarded.count == 1)
             check("total summed from parsed values", draft.contractTotal == 650)
-            check("keeps the payment terms", draft.paymentTermDays == 15)
-            let silly = ContractImport.draft(from: .init(paymentTermDays: 9000))
-            check("absurd terms fall back to 30", silly.paymentTermDays == 30)
+            var edited = draft
+            edited.milestones.removeLast()
+            check("the total follows the payments", edited.contractTotal == 450)
+            let terms = { ContractImport.statedTerms(in: $0, likely: $1) }
+            check("net 15", terms("Invoices are payable Net 15.", 30) == "15 days")
+            check("within thirty (30) days", terms("Client shall pay within thirty (30) days of receipt.", 0) == "30 days")
+            check("business days are said to be", terms("Payment is due within 10 business days.", 10) == "10 business days")
+            check("a notice period isn't payment terms",
+                  terms("Either party may terminate within 15 days. Fees are payable on delivery.", 15).isEmpty)
+            check("of two, the model's", terms("Paid within 15 days. If not paid within 45 days, a late fee applies.", 15) == "15 days")
+            check("of two, with no help, neither", terms("Paid within 15 days. If not paid within 45 days, a late fee applies.", 30).isEmpty)
+            check("terms the contract doesn't state aren't made up",
+                  ContractImport.draft(from: .init(paymentTermDays: 30), source: "Payment on delivery.").paymentTerms.isEmpty)
 
             print("contact details and dates are checked against the contract:")
             // The shape of a real signed contract: both parties' blocks, the
@@ -1766,6 +1776,20 @@ struct InvoiceGenApp: App {
             check("a day rate of $500", rateUnits(500, "Contractor's day rate of $500 applies.") == ["day"])
             check("$2,000 on delivery is not a rate",
                   rateUnits(2000, "The Company agrees to pay $2,000 upon delivery of the first cut.") == [nil])
+            for (text, unit) in [("$500 for each day of editing.", "day"), ("$500 per 10-hour day.", "day"),
+                                 ("$500 every week", "week"), ("a flat rate of $500 per day", "day"),
+                                 ("$500 flat rate per day", "day")] {
+                check("\"\(text)\" is a rate", rateUnits(500, text) == [unit])
+                check("  and not a flat fee", ContractImport.flatFees(in: text).isEmpty)
+            }
+            check("$500 for each week's episode is not", rateUnits(500, "$500 for each week's episode") == [nil])
+            let fees = { ContractImport.flatFees(in: $0).map { "\($0.amount) \($0.deliverable)" } }
+            check("a flat fee of $3,000", fees("$500 per day plus a flat fee of $3,000 for the trailer.") == ["3000 trailer"])
+            check("a lump sum of $900", fees("Day rate of $500, and a lump sum payment of $900 (titles)") == ["900 titles"])
+            check("a day rate and a fee of $900", rateUnits(900, "a day rate and a fee of $900") == [nil])
+            check("two fees, in the contract's order",
+                  fees("A flat fee of $700 for titles, then $400 flat fee (credits)") == ["700 titles", "400 credits"])
+            check("the deal memo's terms", misread.paymentTerms == "15 days")
             check("a rate the contract doesn't state is dropped",
                   ContractImport.draft(from: .init(rates: [.init(amount: "999", unit: "day")]),
                                        source: memo).rates.isEmpty)
@@ -1841,9 +1865,11 @@ struct InvoiceGenApp: App {
                       store.customer(id: regular.id)?.contactName == "Typed By Hand")
                 var hourly = draft
                 hourly.rates = [.init(amount: 350, unit: "day")]
+                hourly.paymentTerms = "15 days"
                 let timed = store.importProject(from: hourly)
                 check("a rate goes in the project's notes",
                       timed.notes.contains("per day") && timed.notes.contains("350"))
+                check("and so do the payment terms", timed.notes.contains("Payment terms in the contract: 15 days"))
                 check("and not in its total", timed.contractTotal == draft.contractTotal)
             }
 

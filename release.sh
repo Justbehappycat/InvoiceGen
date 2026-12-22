@@ -35,7 +35,9 @@ if ! codesign --verify --strict -R "=$DEVELOPER_ID_REQUIREMENT" "$APP" 2>/dev/nu
     exit 1
 fi
 
-ZIP="$ROOT/build/InvoiceGen-$VERSION.zip"
+# The same name every time, so releases/latest/download/InvoiceGen.zip always
+# works and a link to it never needs changing.
+ZIP="$ROOT/build/InvoiceGen.zip"
 package() {
     rm -f "$ZIP"
     # ditto, not zip: it keeps the extended attributes carrying the signature.
@@ -54,8 +56,14 @@ NOTARY_PROFILE="${NOTARY_PROFILE:-InvoiceGen}"
 if [ "${SKIP_NOTARIZE:-0}" = "1" ]; then
     echo "==> Skipping notarization (SKIP_NOTARIZE=1)"
     echo "    Other Macs WILL refuse to open this build after downloading it."
-elif ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
-    echo "error: no notarytool profile named '$NOTARY_PROFILE'." >&2
+elif ! NOTARY_CHECK="$(xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" 2>&1)"; then
+    # Not always a missing profile: an unsigned Apple agreement or no network
+    # fails here too, so show what Apple said.
+    echo "error: can't reach Apple's notary service with the profile '$NOTARY_PROFILE':" >&2
+    printf '%s\n' "$NOTARY_CHECK" | sed 's/^/       /' >&2
+    echo "       If it says an agreement is missing or expired, accept it at" >&2
+    echo "       https://developer.apple.com/account and run this again." >&2
+    echo "       If it says there is no such profile or password:" >&2
     echo "       Create one with your Apple ID and an app-specific password:" >&2
     echo "         xcrun notarytool store-credentials \"$NOTARY_PROFILE\" \\" >&2
     echo "           --apple-id <your-apple-id> --team-id T7R6S9637T" >&2
@@ -64,7 +72,19 @@ elif ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 
     exit 1
 else
     echo "==> Notarizing (this usually takes a few minutes)"
-    xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+    # A rejected app can still exit 0, so the status is what counts.
+    NOTARY_LOG="$(mktemp)"
+    xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait 2>&1 | tee "$NOTARY_LOG" || true
+    if ! grep -q "status: Accepted" "$NOTARY_LOG"; then
+        echo "error: Apple didn't notarize the app. What it said is above." >&2
+        SUBMISSION="$(sed -n 's/^ *id: *//p' "$NOTARY_LOG" | head -1)"
+        if [ -n "$SUBMISSION" ]; then
+            xcrun notarytool log "$SUBMISSION" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+        fi
+        rm -f "$NOTARY_LOG"
+        exit 1
+    fi
+    rm -f "$NOTARY_LOG"
 
     echo "==> Stapling the ticket to the app"
     xcrun stapler staple "$APP"

@@ -130,12 +130,16 @@ unconfigured or plain-http address refuses to publish at all.
   An email the model offers must be written within two lines of the client's
   name or contact, so the contractor's own email is never taken for theirs. A
   contact with digits or an @ in it is not a person, and is left out.
-- **Rates are not payments.** "$500 per day", "$75/hr" or "a day rate of $500"
+- **Rates are not payments.** "$500 per day", "$500 for each day", "$75/hr" or "a day rate of $500"
   has nothing due until the time is worked, so it is shown above the schedule,
   kept out of the total, and saved in the project's notes. The app checks the
   contract's own wording, so a rate the model listed as a payment is moved, and
-  a flat fee written beside a rate ("$500/day + $3,000 flat fee") is kept as a
+  a flat fee written beside a rate ("$3,000 flat fee", "a flat fee of $3,000") is kept as a
   payment even when the model misses it.
+- **Payment terms** ("net 15", "paid within fifteen (15) days") are read by the
+  app from a sentence about paying, shown in the sheet, and saved in the
+  project's notes. They don't change any due date, and nothing is filled in
+  when the contract doesn't state them.
 - **A payment with no date stays undated.** "Payable on delivery" is flagged in
   the sheet with today as a placeholder. The model's date is kept only if the
   contract states it within a line of that payment, so an agreement's start date
@@ -146,7 +150,8 @@ unconfigured or plain-http address refuses to publish at all.
 - **The model extracts; the app does the numbers.** Every amount and date comes
   back as text and is parsed here in `Decimal`. A payment whose amount or date
   cannot be read is not guessed at — it is listed under "Not used" so you can
-  see what was left out. The contract total is summed by the app from the
+  see what was left out. The contract total is always the sum of the payments on
+  screen, so it follows edits: it is summed by the app from the
   parsed amounts; the model is never asked for it.
 - **Nothing is created until you say so.** Every field arrives editable in a
   review sheet. Creating is one undo step, and a client whose name already
@@ -495,7 +500,8 @@ Cutting a release — bump `VERSION`, commit, then:
 ```
 
 That builds, signs, zips with `ditto`, re-verifies the signature after the zip
-round-trip, tags, and publishes the release with notes taken from the commits
+round-trip, tags, and publishes the release (always as `InvoiceGen.zip`, so
+`releases/latest/download/InvoiceGen.zip` is a permanent link) with notes taken from the commits
 since the last tag (or `RELEASE_NOTES` if set).
 
 On the receiving end the app checks at most once a day, in the background, four
@@ -555,7 +561,8 @@ whether the app was notarized, and refuses an unnotarized one outright:
 So `release.sh` notarizes, staples the ticket to the bundle, and then
 *repackages* -- stapling modifies the app, so a zip built before it carries no
 ticket. It then checks the packaged copy with `spctl` and refuses to publish
-unless Gatekeeper reports `source=Notarized Developer ID`. Stapling is what
+unless Gatekeeper reports `source=Notarized Developer ID`. When Apple refuses,
+the script prints what Apple said and stops. Stapling is what
 makes that check work without a network round trip on the receiving Mac.
 
 Credentials come from a notarytool keychain profile, never from the repo:

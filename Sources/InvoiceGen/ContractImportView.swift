@@ -142,6 +142,10 @@ struct ContractImportView: View {
                 FormRow(label: "Project") {
                     TextField("Project name", text: $draft.projectTitle)
                 }
+                FormRow(label: "Payment terms") {
+                    TextField("None found in the contract", text: $draft.paymentTerms)
+                        .help("Saved in the project's notes. It doesn't change any due date.")
+                }
 
                 if existingClient != nil {
                     Label("An existing client with this name will be used. Only "
@@ -202,9 +206,10 @@ struct ContractImportView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ForEach($draft.milestones) { $milestone in
+                    ForEach(draft.milestones) { milestone in
+                        let milestoneBinding = $draft.milestones.element(milestone)
                         HStack(spacing: 8) {
-                            TextField("Deliverable", text: $milestone.deliverable)
+                            TextField("Deliverable", text: milestoneBinding.deliverable)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if draft.undated.contains(milestone.id) {
                                 Image(systemName: "calendar.badge.exclamationmark")
@@ -213,14 +218,14 @@ struct ContractImportView: View {
                                     .accessibilityLabel("No date in the contract")
                             }
                             DatePicker("Due date", selection: Binding(
-                                get: { milestone.dueDate },
+                                get: { milestoneBinding.wrappedValue.dueDate },
                                 set: {
-                                    milestone.dueDate = $0
+                                    milestoneBinding.wrappedValue.dueDate = $0
                                     draft.undated.remove(milestone.id)
                                 }), displayedComponents: .date)
                                 .labelsHidden()
                                 .frame(width: 110)
-                            DecimalField(placeholder: "0", value: $milestone.amount,
+                            DecimalField(placeholder: "0", value: milestoneBinding.amount,
                                          alignment: .trailing)
                                 .frame(width: 86)
                             Button(role: .destructive) {
@@ -305,9 +310,6 @@ struct ContractImportView: View {
     }
 
     private func create() {
-        // Amounts may have been edited in the sheet, so the total is re-summed
-        // from what is on screen rather than what the model proposed.
-        draft.contractTotal = draft.milestones.reduce(0) { $0 + $1.amount }
         let project = store.importProject(from: draft)
         focus.projectID = project.id
         focus.requestedSection = .projects
