@@ -166,7 +166,8 @@ struct InvoiceDocumentView: View {
         Group {
             if let verificationCode {
                 Text("Verification \(verificationCode) · "
-                     + "\(Fmt.quantity(Verification.totalQuantity(of: invoice))) items")
+                     // Fixed format: the PDF check reads this back, on any Mac.
+                     + "\(Fmt.quantity(Verification.totalQuantity(of: invoice), locale: Locale(identifier: "en_US"))) items")
                     .font(.system(size: 8, design: .monospaced))
                     .foregroundStyle(Color(white: 0.45))
             }

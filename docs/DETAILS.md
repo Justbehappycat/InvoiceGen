@@ -51,6 +51,10 @@ Requires Xcode command line tools (Swift 5.9+). macOS 13 or newer.
   silently puts 500 back. Every number field here keeps the text as its state
   and lets the value follow: empty is zero, and a half-typed "1." leaves the
   field alone instead of fighting you. `--selftest-fields` covers it.
+- Number fields use the Mac's region format, and only an edit changes the
+  number: opening an invoice never reads the displayed text back. The other
+  region's decimal mark is understood when it can only be one ("12.5" on a
+  German Mac is 12,5; "1.250" there is 1250).
 `--selftest-publish` checks the publishing contract without a network: that the
 page metadata carries the summary and *not* payment details, that ids are
 unguessable and unique, that the requests carry the bearer token, and that an
@@ -293,7 +297,7 @@ unconfigured or plain-http address refuses to publish at all.
   resolves itself the next time the app runs under the right identity.
 - Writing the key is add-if-absent for the same reason: an update would
   overwrite the only copy that opens the existing vault. Replacing a key
-  happens only through the explicit repair button.
+  happens only through the explicit "Start a New Vault…" button.
 - What the vault opened as decides everything about payment details
   (`VaultResolution`, checked by `--selftest-vault-states`):
 

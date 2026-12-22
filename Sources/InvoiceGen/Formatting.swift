@@ -13,8 +13,9 @@ enum Fmt {
         return formatter.string(from: value as NSDecimalNumber) ?? "\(value)"
     }
 
-    static func quantity(_ value: Decimal) -> String {
+    static func quantity(_ value: Decimal, locale: Locale = .current) -> String {
         let formatter = NumberFormatter()
+        formatter.locale = locale
         formatter.numberStyle = .decimal
         formatter.maximumFractionDigits = 4
         formatter.minimumFractionDigits = 0

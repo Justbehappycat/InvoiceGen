@@ -615,7 +615,10 @@ struct InvoiceGenApp: App {
                     LineItem(title: "Cutdowns", details: "", quantity: 6, price: 180),
                 ]
                 let genuineCode = Verification.code(for: invoice, key: key)
+                // Its own folder, so two runs at once can't delete each other's files.
                 let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("ig-pdf-\(UUID().uuidString)")
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
                 @MainActor func write(_ invoice: Invoice, override: String?, to name: String) -> URL? {
                     guard let data = PDFExporter.makePDFData(
@@ -665,6 +668,14 @@ struct InvoiceGenApp: App {
                       report.verdict == .differsFromRecord ? "flagged" : "FAILED")
                 print("  difference:", report.differencesFromRecord.first ?? "none")
 
+                // A fractional count, whatever mark this Mac's region writes it with.
+                var hours = invoice
+                hours.items[0].quantity = 12.5
+                guard let fractional = write(hours, override: nil, to: "ig-hours.pdf") else { exit(1) }
+                report = PDFVerifier.verify(url: fractional, key: key, invoices: [hours])
+                print("PDF with 12.5 hours on it:", "\(report.verdict)",
+                      report.verdict == .genuine ? "ok" : "FAILED")
+
                 // 4. A PDF with no code at all.
                 business.printVerificationCode = false
                 guard let plain = write(invoice, override: nil, to: "ig-plain.pdf") else { exit(1) }
@@ -672,9 +683,7 @@ struct InvoiceGenApp: App {
                 print("PDF without a code:", "\(report.verdict)",
                       report.verdict == .noCode ? "reported" : "FAILED")
 
-                for name in ["ig-clean.pdf", "ig-forged.pdf", "ig-plain.pdf"] {
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
-                }
+                try? FileManager.default.removeItem(at: dir)
             }
             exit(0)
         }
@@ -1167,7 +1176,7 @@ struct InvoiceGenApp: App {
             // number — the failure this test exists for.
             var value: Decimal = 500
             for typed in ["50", "5", ""] {
-                if let next = DecimalField.value(for: typed) { value = next }
+                if let next = DecimalField.value(for: typed, locale: Locale(identifier: "en_US")) { value = next }
             }
             print("500 → 50 → 5 → empty gives:", "\(value)", value == 0 ? "ok" : "FAILED")
 
@@ -1179,7 +1188,7 @@ struct InvoiceGenApp: App {
                 (" 7 ", 7), ("1.", 1), ("-", nil), ("abc", nil), ("12abc", nil), ("1.2.3", nil),
             ]
             for (text, expected) in cases {
-                let actual = DecimalField.value(for: text)
+                let actual = DecimalField.value(for: text, locale: Locale(identifier: "en_US"))
                 let match = actual == expected
                 // %s with a Swift String crashes; pad in Swift instead.
                 let shown = "\"\(text)\"".padding(toLength: 9, withPad: " ", startingAt: 0)
@@ -1194,6 +1203,7 @@ struct InvoiceGenApp: App {
                   IntegerField.value(for: "0", minimum: 1) == 1 ? "ok" : "FAILED")
             print("integer takes a number:",
                   IntegerField.value(for: "42", minimum: 0) == 42 ? "ok" : "FAILED")
+            NumberFieldTests.run()
             exit(0)
         }
         if args.contains("--selftest-assist") {
