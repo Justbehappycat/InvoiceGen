@@ -25,6 +25,18 @@ final class CustomerSync: ObservableObject {
 
     private var watchTask: Task<Void, Never>?
     private var lastSeenModification: Date?
+    private var needsRetry = false
+
+    /// Stands in for iCloud Drive in a self-test, which otherwise never syncs:
+    /// a test's made-up customers must not reach the user's other Macs.
+    var selfTestFolder: URL? { didSet { lastSeenModification = nil; needsRetry = false; testDeletions = [:] } }
+    private var testDeletions: [String: Date] = [:]
+
+    var isActive: Bool {
+        if AppStore.isUICheck { return false }
+        if ProcessInfo.processInfo.environment["INVOICEGEN_SELFTEST"] != nil { return selfTestFolder != nil }
+        return isEnabled && Self.isAvailable
+    }
 
     /// ~/Library/Mobile Documents/com~apple~CloudDocs — present only when the
     /// user actually has iCloud Drive turned on.
@@ -37,7 +49,7 @@ final class CustomerSync: ObservableObject {
     static var isAvailable: Bool { iCloudDriveURL != nil }
 
     var folderURL: URL? {
-        Self.iCloudDriveURL?.appendingPathComponent("InvoiceGen", isDirectory: true)
+        (selfTestFolder ?? Self.iCloudDriveURL)?.appendingPathComponent("InvoiceGen", isDirectory: true)
     }
 
     var fileURL: URL? {
@@ -56,14 +68,35 @@ final class CustomerSync: ObservableObject {
         var writtenBy: String = Host.current().localizedName ?? "a Mac"
     }
 
-    private func read() -> Payload? {
-        guard let fileURL, FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
-        // The file may be evicted to iCloud and present only as a placeholder.
-        try? FileManager.default.startDownloadingUbiquitousItem(at: fileURL)
-        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+    private enum ReadResult {
+        case missing
+        case loaded(Payload)
+        /// There is a file, but not one we can read now. Never written over:
+        /// it may be the only copy of the other Mac's customers.
+        case unreadable(String)
+    }
+
+    private func read() -> ReadResult {
+        guard let fileURL else { return .unreadable("iCloud Drive isn't available.") }
+        let manager = FileManager.default
+        // Not on this Mac yet: older systems leave ".customers.json.icloud" in
+        // its place, newer ones a file whose contents haven't been fetched.
+        let placeholder = fileURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(fileURL.lastPathComponent).icloud")
+        let status = try? fileURL.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+            .ubiquitousItemDownloadingStatus
+        if manager.fileExists(atPath: placeholder.path) || status == .notDownloaded {
+            try? manager.startDownloadingUbiquitousItem(at: fileURL)
+            return .unreadable("Waiting for iCloud to download the customer list.")
+        }
+        guard manager.fileExists(atPath: fileURL.path) else { return .missing }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(Payload.self, from: data)
+        do { return .loaded(try decoder.decode(Payload.self, from: Data(contentsOf: fileURL))) }
+        catch {
+            return .unreadable("The iCloud customer list can't be read, so it was left alone. "
+                               + "If this doesn't clear up, move the file below somewhere else.")
+        }
     }
 
     @discardableResult
@@ -110,57 +143,104 @@ final class CustomerSync: ObservableObject {
         for (key, when) in deleted {
             guard let id = UUID(uuidString: key), let customer = byID[id] else { continue }
             // An edit made after the delete wins: the customer was brought back.
-            if customer.changedAt <= when { byID.removeValue(forKey: id) }
+            // In whole seconds, as the file keeps them.
+            if customer.changedAt.timeIntervalSince1970.rounded(.down) <= when.timeIntervalSince1970.rounded(.down) { byID.removeValue(forKey: id) }
         }
         return byID.values.sorted {
-            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+            let order = $0.displayName.localizedCaseInsensitiveCompare($1.displayName)
+            // Same names always in the same order, or each sync would look like a change.
+            return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
         }
     }
 
     // MARK: - Public operations
 
-    /// Reads iCloud, merges, writes the union back. Returns the merged list,
-    /// or nil when nothing should change.
+    /// Reads iCloud, merges, and writes the union back if that changes
+    /// anything. Returns the merged list, or nil when nothing should change.
     @discardableResult
     func sync(local: [Customer]) -> [Customer]? {
-        guard isEnabled, Self.isAvailable else { return nil }
-        let remote = read()
-        let merged = Self.merge(
-            local: local,
-            remote: remote?.customers ?? [],
-            deleted: remote?.deleted ?? [:]
-        )
-        var payload = remote ?? Payload()
+        guard isActive else { return nil }
+        let seen = modificationDate()
+        var payload = Payload(), isNew = true
+        switch read() {
+        case .missing: break
+        case .loaded(let remote): payload = remote; isNew = false
+        case .unreadable(let reason):
+            lastError = reason
+            needsRetry = true
+            return nil
+        }
+        let before = payload
+        for (id, when) in pendingDeletions { payload.deleted[id] = max(when, payload.deleted[id] ?? when) }
+        let merged = Self.merge(local: local, remote: payload.customers, deleted: payload.deleted)
         payload.customers = merged
-        payload.writtenAt = Date()
-        payload.writtenBy = Host.current().localizedName ?? "a Mac"
-        write(payload)
+        // A customer who came back is no longer deleted.
+        for customer in merged { payload.deleted[customer.id.uuidString] = nil }
+
+        lastSeenModification = seen
+        needsRetry = false
+        lastError = nil
+        lastSynced = Date()
+        // Writing what is already there would look like a change to the other
+        // Mac, which would write in turn, and so on.
+        if isNew || !Self.isSame(payload, before) {
+            payload.writtenAt = Date()
+            payload.writtenBy = Host.current().localizedName ?? "a Mac"
+            guard write(payload) else { needsRetry = true; return merged }
+        }
+        pendingDeletions = [:]
         return merged
     }
 
-    /// Records a deletion so it propagates instead of being undone by the
-    /// other Mac's copy on the next merge.
-    func recordDeletion(of id: UUID) {
-        guard isEnabled, Self.isAvailable else { return }
-        var payload = read() ?? Payload()
-        payload.deleted[id.uuidString] = Date()
-        payload.customers.removeAll { $0.id == id }
-        payload.writtenAt = Date()
-        write(payload)
-    }
-
-    /// True when the iCloud file changed since we last looked.
-    func hasRemoteChanges() -> Bool {
-        guard isEnabled, Self.isAvailable else { return false }
-        guard let current = modificationDate() else { return false }
-        guard let seen = lastSeenModification else {
-            lastSeenModification = current
-            return true
+    /// Compared as written: the file keeps whole seconds only.
+    private static func isSame(_ a: Payload, _ b: Payload) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        encoder.dateEncodingStrategy = .iso8601
+        func bytes(_ payload: Payload) -> [Data?] {
+            [try? encoder.encode(payload.customers), try? encoder.encode(payload.deleted)]
         }
-        return current > seen
+        return bytes(a) == bytes(b)
     }
 
-    func noteSeen() { lastSeenModification = modificationDate() }
+    /// Records deletions so they propagate instead of being undone by the
+    /// other Mac's copy on the next merge. Kept here until a sync has written
+    /// them, in case iCloud can't be read just now.
+    func recordDeletions(of customers: [Customer]) {
+        guard isActive else { return }
+        for customer in customers {
+            // Never earlier than the customer's own last change, or the other
+            // Mac would take that change for one made after the deletion.
+            let when = max(Date(), customer.changedAt)
+            pendingDeletions[customer.id.uuidString] = when
+            deletedHere[customer.id] = when
+        }
+    }
+
+    /// Deletions made on this Mac since launch.
+    private var deletedHere: [UUID: Date] = [:]
+
+    /// A change time that counts as later than the customer's last change and
+    /// deletion. The file keeps whole seconds, so it is a full one ahead.
+    func nextChange(for customer: Customer) -> Date {
+        [Date(), customer.changedAt, deletedHere[customer.id]].compactMap { $0 }.max()!.addingTimeInterval(1)
+    }
+
+    private var pendingDeletions: [String: Date] {
+        get {
+            selfTestFolder != nil ? testDeletions
+                : UserDefaults.standard.dictionary(forKey: "customerDeletionsToSync") as? [String: Date] ?? [:]
+        }
+        set {
+            if selfTestFolder != nil { testDeletions = newValue; return }
+            UserDefaults.standard.set(newValue.isEmpty ? nil : newValue, forKey: "customerDeletionsToSync")
+        }
+    }
+
+    /// True when the iCloud file changed since we last looked, or the last look failed.
+    func hasRemoteChanges() -> Bool {
+        isActive && (needsRetry || modificationDate() != lastSeenModification)
+    }
 
     /// Polls for remote edits. NSMetadataQuery is the canonical mechanism, but
     /// it is a lot of machinery for a file that changes when someone types a
@@ -170,9 +250,8 @@ final class CustomerSync: ObservableObject {
         watchTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
-                guard let self, self.isEnabled, !Task.isCancelled else { continue }
+                guard let self, !Task.isCancelled else { continue }
                 if self.hasRemoteChanges() {
-                    self.noteSeen()
                     onChange()
                 }
             }

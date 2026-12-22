@@ -47,6 +47,9 @@ struct ContentView: View {
         if store.unreadableFile != nil {
             banner("Nothing is being saved: your data file couldn't be read. "
                    + "Use File ▸ Restore From Backup… to carry on.")
+        } else if let problem = store.saveProblem {
+            banner("Your changes aren't being saved. \(problem) The app keeps trying; "
+                   + "File ▸ Back Up Data… can save a copy elsewhere.")
         } else if store.showsUnverifiedDetails {
             banner("Payment details are unverified. They aren't from the encrypted vault, "
                    + "so check them before you send an invoice.")

@@ -50,6 +50,12 @@ final class AppStore: ObservableObject {
     /// window comes up on data.json alone and payment details arrive after.
     @Published private(set) var secretsLoaded = false
 
+    /// Why the last save didn't work, until one does.
+    @Published private(set) var saveProblem: String?
+    private var retryTask: Task<Void, Never>?
+    /// How long to wait before trying a failed save again.
+    var saveRetryDelay: Duration = .seconds(10)
+
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
 
@@ -403,6 +409,7 @@ final class AppStore: ObservableObject {
         refreshHistoryFlags()
     }
 
+    @MainActor
     func undo() {
         commitHistory()
         guard let previous = undoStack.popLast() else { return }
@@ -410,6 +417,7 @@ final class AppStore: ObservableObject {
         apply(previous)
     }
 
+    @MainActor
     func redo() {
         commitHistory()
         guard let next = redoStack.popLast() else { return }
@@ -417,10 +425,17 @@ final class AppStore: ObservableObject {
         apply(next)
     }
 
+    @MainActor
     private func apply(_ snapshot: AppData) {
+        let customers = data.customers
         isApplyingHistory = true
         data = snapshot
         isApplyingHistory = false
+        if CustomerSync.shared.isActive, customers != data.customers {
+            markCustomersChanged(since: customers)
+            let left = Set(data.customers.map(\.id))
+            CustomerSync.shared.recordDeletions(of: customers.filter { !left.contains($0.id) })
+        }
         pendingBaseline = nil
         refreshHistoryFlags()
         saveNow()
@@ -456,7 +471,7 @@ final class AppStore: ObservableObject {
         // Until the vault has been opened there is nothing of its own to write,
         // and touching it here would race the background open.
         guard secretsLoaded else {
-            writeDiskCopy(diskCopy(sealed: true))
+            noteSave(writeDiskCopy(diskCopy(sealed: true)))
             return
         }
 
@@ -473,7 +488,13 @@ final class AppStore: ObservableObject {
         // If the vault could not be written, keeping the details in data.json is
         // the lesser evil: dropping them would lose the user's data outright.
         // The UI says so loudly rather than pretending they are encrypted.
-        writeDiskCopy(diskCopy(sealed: vaultSaved))
+        var problem = writeDiskCopy(diskCopy(sealed: vaultSaved))
+        // A vault that may not be written has its own warning; this one should
+        // have been.
+        if problem == nil, !vaultSaved, !vaultStatus.isTrouble {
+            problem = "Your payment details couldn't be encrypted."
+        }
+        noteSave(problem)
 
         pushCustomersIfChanged()
     }
@@ -487,7 +508,7 @@ final class AppStore: ObservableObject {
     /// rather than forcing isolation up through every caller of saveNow.
     private func pushCustomersIfChanged() {
         Task { @MainActor [weak self] in
-            guard let self, CustomerSync.shared.isEnabled, CustomerSync.isAvailable else { return }
+            guard let self, CustomerSync.shared.isActive else { return }
             guard self.data.customers != self.lastPushedCustomers else { return }
             self.lastPushedCustomers = self.data.customers
             self.syncCustomers()
@@ -497,12 +518,27 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func writeDiskCopy(_ snapshot: AppData) {
+    /// Remembers a failed save and tries again, without waiting for another edit.
+    private func noteSave(_ problem: String?) {
+        if saveProblem != problem { saveProblem = problem }
+        retryTask?.cancel()
+        guard problem != nil else { return }
+        hasPendingSave = true   // so quitting tries once more
+        let delay = saveRetryDelay
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.saveNow()
+        }
+    }
+
+    /// Returns what went wrong, or nil.
+    private func writeDiskCopy(_ snapshot: AppData) -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        guard let raw = try? encoder.encode(snapshot) else { return }
-        try? raw.write(to: fileURL, options: .atomic)
+        do { try encoder.encode(snapshot).write(to: fileURL, options: .atomic) } catch { return error.localizedDescription }
+        return nil
     }
 
     /// What data.json should hold: no payment details, except ones that
@@ -1174,6 +1210,7 @@ final class AppStore: ObservableObject {
     func deleteCustomer(id: UUID) {
         commitHistory()
         defer { commitHistory() }
+        let deleted = data.customers.filter { $0.id == id }
         data.customers.removeAll { $0.id == id }
         for index in data.projects.indices where data.projects[index].customerID == id {
             data.projects[index].customerID = nil
@@ -1184,7 +1221,8 @@ final class AppStore: ObservableObject {
         // A tombstone, not just an absence: "missing here, present there" is
         // otherwise indistinguishable from "new there", and the next merge
         // would bring the customer straight back.
-        CustomerSync.shared.recordDeletion(of: id)
+        CustomerSync.shared.recordDeletions(of: deleted)
+        syncCustomers()
     }
 
     /// What deleting a customer takes away, for the question asked first.
@@ -1210,11 +1248,47 @@ final class AppStore: ObservableObject {
     func syncCustomers() {
         guard let merged = CustomerSync.shared.sync(local: data.customers) else { return }
         guard merged != data.customers else { return }
-        // Not an edit the user made, so it must not land on the undo stack as
-        // one -- and it must not be clobbered by a stale in-flight save.
+        // Not an edit the user made, so it isn't an undo step. The steps there
+        // already get the same change, or undoing an unrelated edit would throw out
+        // a customer who has just arrived from the other Mac.
         commitHistory()
+        let old = Dictionary(data.customers.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+        let kept = Set(merged.map(\.id))
+        let removed = Set(old.keys).subtracting(kept)
+        let added = merged.filter { old[$0.id] == nil }
+        let changed = Dictionary(merged.filter { old[$0.id] != nil && old[$0.id] != $0 }.map { ($0.id, $0) },
+                                 uniquingKeysWith: { $1 })
+        func synced(_ snapshot: AppData) -> AppData {
+            var snapshot = snapshot
+            snapshot.customers.removeAll { removed.contains($0.id) }
+            snapshot.customers = snapshot.customers.map { changed[$0.id] ?? $0 }
+            let present = Set(snapshot.customers.map(\.id))
+            snapshot.customers += added.filter { !present.contains($0.id) }
+            return snapshot
+        }
+        undoStack = undoStack.map(synced)
+        redoStack = redoStack.map(synced)
+        isApplyingHistory = true
         data.customers = merged
-        commitHistory()
+        isApplyingHistory = false
+    }
+
+    /// Undo, redo and restore swap in customers with their old edit times, and
+    /// a sync would take iCloud's newer copy or deletion over them. Marks what
+    /// they changed as changed now.
+    @MainActor
+    private func markCustomersChanged(since before: [Customer]) {
+        let old = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+        isApplyingHistory = true
+        defer { isApplyingHistory = false }
+        for index in data.customers.indices {
+            var now = data.customers[index]
+            let was = old[now.id]
+            now.updatedAt = was?.updatedAt
+            if now != was {
+                data.customers[index].updatedAt = CustomerSync.shared.nextChange(for: was ?? data.customers[index])
+            }
+        }
     }
 
     /// Picks up edits made on another Mac while this one was open.
@@ -1329,9 +1403,11 @@ final class AppStore: ObservableObject {
         } catch { throw BackupError.noSafetyCopy(error.localizedDescription) }
     }
 
+    @MainActor
     func importBackup(from url: URL) throws { try restore(AppStore.readBackup(from: url)) }
 
     /// Replaces everything with a backup, as one undo step.
+    @MainActor
     func restore(_ restored: AppData) throws {
         try keepCopyBeforeRestore()
         commitHistory()
@@ -1349,7 +1425,9 @@ final class AppStore: ObservableObject {
             : VaultResolution.resolve(status: status, vault: contents, plaintext: backedUp)
         unreadableFile = nil   // replaced on purpose; a copy was kept
         setAsideDetails = resolution.setAside
+        let customers = data.customers
         data = AppStore.replacingSecrets(in: restored, with: resolution.use)
+        markCustomersChanged(since: customers)
         vaultStatus = status
         secretsLoaded = true
         if notice == .unreadableData { notice = nil }

@@ -377,6 +377,11 @@ struct InvoiceGenApp: App {
             print("after saveNow -> vault file: \(FileManager.default.fileExists(atPath: vault.vaultURL.path)), status: \(store.vaultStatus), unprotected: \(store.secretsUnprotected)")
             exit(0)
         }
+        if args.contains("--selftest-durability") {
+            setvbuf(stdout, nil, _IONBF, 0)
+            _ = NSApplication.shared
+            exit(MainActor.assumeIsolated { DurabilityTests.run() })
+        }
         if args.contains("--selftest-accuracy") {
             setvbuf(stdout, nil, _IONBF, 0)
             _ = NSApplication.shared

@@ -20,15 +20,17 @@ enum BackupPrompt {
         let choice = alert.runModal()
         if choice == .alertThirdButtonReturn { return }
 
-        var includeSecrets = false
         if choice == .alertSecondButtonReturn {
-            if !PaymentLock.shared.isUnlocked {
-                PaymentLock.shared.unlock(reason: "include payment details in a backup")
+            // Touch ID answers later, so the rest waits for it.
+            PaymentLock.shared.unlock(reason: "include payment details in a backup") {
+                save(store: store, includeSecrets: true)
             }
-            guard PaymentLock.shared.isUnlocked else { return }
-            includeSecrets = true
+        } else {
+            save(store: store, includeSecrets: false)
         }
+    }
 
+    private static func save(store: AppStore, includeSecrets: Bool) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "InvoiceGen-Backup-\(Fmt.fileDate(Date())).json"

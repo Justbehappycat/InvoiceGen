@@ -325,6 +325,15 @@ unconfigured or plain-http address refuses to publish at all.
   (with payment details only if data.json itself had to hold them) and
   `vault.before-restore-<date>.dat` (still encrypted);
   if they can't be written, nothing is replaced. One Undo reverses a restore.
+- A save that fails shows a banner with the reason and is retried every ten
+  seconds, and once more on quitting.
+- Customers in iCloud Drive (optional): a file that can't be read, or hasn't
+  been downloaded yet, is left alone and looked at again; deletions made
+  meanwhile are kept until a sync succeeds. The file is written only when
+  something changed. A sync isn't an undo step, and undoing or restoring a
+  customer counts as a new change, so it isn't reversed by the next sync.
+  Restoring a backup doesn't delete customers that are in iCloud but not in the
+  backup. `--selftest-durability` covers saving and two Macs sharing a folder.
 - Quitting writes an edit still waiting out the save delay, and so does the
   updater before it starts the new copy.
 - Every `--selftest-*` run gets a throwaway data directory **and** throwaway
