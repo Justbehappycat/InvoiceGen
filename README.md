@@ -15,6 +15,7 @@ no subscription, and no server holding your clients and bank details.
 - **See what needs you first.** Home shows what's owed, what's late and what's coming up, each with a button for the next step.
 - **Send it by email.** Send invoice opens an email with the PDF attached, ready for you to check and send.
 - **Track who owes you.** Draft, Sent and Paid, with overdue flagged for you. Exporting a draft offers to mark it as sent.
+- **See how the year went.** Reports add up what you were paid, by month, client and project, for any year.
 - **Run a job as a project**, with a contract total, a payment schedule and its invoices in one place.
 - **Import a contract** so a PDF becomes a client and a payment schedule.
 - **Clean up your wording** so shorthand reads properly on a client's bill.
@@ -34,6 +35,12 @@ Open the app and see where the money is: who owes you, what's late, and which pa
 One job, its schedule, and what it still owes. The filmstrip has a frame for each payment, colored by where it stands. Turn a scheduled payment into an invoice when it's due, or bill every unbilled payment at once, as separate invoices or as one invoice with a line for each.
 
 ![A project with its poster, a filmstrip of payments, money summary, payment schedule and invoices](docs/images/project.png)
+
+## Reports
+
+What came in, what you billed and who paid you: this year so far, the last 12 months, 3 years, or any single year. Export it as a PDF, or as a spreadsheet for your accountant.
+
+![A report for the year: money received, invoiced and still owed, a chart by month, and clients ranked by what they paid](docs/images/report.png)
 
 ## On-device AI
 

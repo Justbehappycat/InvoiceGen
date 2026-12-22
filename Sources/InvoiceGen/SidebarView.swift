@@ -39,7 +39,7 @@ struct SidebarView: View {
 
     /// Only the day-to-day sections switch here. Saved items and Settings
     /// live in the bar at the bottom: they are set-up, not daily work.
-    private static let primarySections: [SidebarSection] = [.home, .invoices, .projects, .customers]
+    private static let primarySections: [SidebarSection] = [.home, .invoices, .projects, .customers, .reports]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,6 +50,9 @@ struct SidebarView: View {
                             SectionIcon(section: item)
                             Text(item.label).fontWeight(section == item ? .semibold : .regular)
                             Spacer(minLength: 0)
+                            if let count = count(in: item), count > 0 {
+                                Text("\(count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            }
                         }
                         .padding(.horizontal, 8)
                         .frame(height: 28)
@@ -67,18 +70,27 @@ struct SidebarView: View {
             Divider()
 
             switch section {
-            // Home has the list that matters; a second one beside it is noise.
-            case .home: Spacer(minLength: 0)
+            case .home: SidebarHome(section: $section, search: search)
             case .customers: customerList
+            case .reports:
+                if search.isEmpty { SidebarReports() } else { SidebarHome(section: $section, search: search) }
             case .projects: projectList
             default: invoiceList
             }
 
             Divider()
+            OwedFrame(summary: HomeSummary(data: store.data), currency: store.data.business.currencyCode) {
+                section = .home
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
             assistBar
             Divider()
             utilityBar
         }
+        // On the whole column, not on each list: a list without one let the
+        // sections above it jump up when it was showing.
+        .searchable(text: $search, placement: .sidebar, prompt: searchPrompt)
         // Here rather than on the project list, so File ▸ Import Contract…
         // works from whichever section is showing.
         .sheet(isPresented: $isImportingContract) {
@@ -155,6 +167,15 @@ struct SidebarView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
+    }
+
+    private func count(in section: SidebarSection) -> Int? {
+        switch section {
+        case .invoices: return store.activeInvoices.count
+        case .projects: return store.data.projects.filter { !$0.isArchived }.count
+        case .customers: return store.data.customers.count
+        default: return nil
+        }
     }
 
     private func count(of scope: InvoiceScope) -> Int {
@@ -240,11 +261,15 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .top, spacing: 0) { invoiceFilterBar }
-        .safeAreaInset(edge: .bottom, spacing: 0) { summaryBar }
-        .searchable(text: $search, placement: .sidebar, prompt: searchPrompt)
     }
 
     private var searchPrompt: String {
+        switch section {
+        case .home, .reports: return "Search everything"
+        case .projects: return "Search projects"
+        case .customers: return "Search customers"
+        default: break
+        }
         switch scope {
         case .active: return "Search invoices"
         case .archive: return "Search the archive"
@@ -391,34 +416,6 @@ struct SidebarView: View {
         .liquidGlassBar()
     }
 
-    private var summaryBar: some View {
-        // The same sums as Home: sent and unpaid, each currency on its own.
-        let summary = HomeSummary(data: store.data)
-        let overdue = summary.overdueCount
-        let outstanding = summary.owed.isEmpty
-            ? Fmt.currency(0, code: store.data.business.currencyCode)
-            : summary.owed.map { Fmt.currency($0.amount, code: $0.code) }.joined(separator: " + ")
-        return HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Outstanding")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(outstanding)
-                    .font(.callout.weight(.semibold)).monospacedDigit()
-            }
-            Spacer()
-            if overdue > 0 {
-                Text("\(overdue) overdue")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(StatusTone.overdue.text)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .liquidGlassBar()
-        .overlay(alignment: .top) { BarDivider() }
-    }
-
     private var filteredCustomers: [Customer] {
         guard !search.isEmpty else { return store.data.customers }
         return store.data.customers.filter {
@@ -505,7 +502,6 @@ struct SidebarView: View {
             }
             .liquidGlassBar()
         }
-        .searchable(text: $search, placement: .sidebar, prompt: "Search projects")
         .overlay {
             if store.data.projects.isEmpty {
                 VStack(spacing: 10) {
@@ -589,6 +585,5 @@ struct SidebarView: View {
             }
             .liquidGlassBar()
         }
-        .searchable(text: $search, placement: .sidebar, prompt: "Search customers")
     }
 }

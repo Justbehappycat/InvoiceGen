@@ -379,6 +379,22 @@ unconfigured or plain-http address refuses to publish at all.
 - Per-customer history: every invoice, its status, and total billed.
 - "New invoice for this customer" from the customer screen or the sidebar context menu.
 
+**Reports**
+- A summary of the money for this year so far, the last 12 months, the last
+  3 years, all time or any earlier year: received, invoiced, still owed, tax
+  received and how long clients take to pay, with a chart and tables by client
+  and by project. Each currency is reported on its own.
+- *Received* counts money on the day it was paid, *invoiced* counts invoices on
+  their own date, so a December invoice paid in January is in both years, once
+  each. Drafts and trash are left out; archived invoices count.
+- The payment date is filled in when you mark an invoice paid or enter a part
+  payment, and can be corrected under the invoice's dates. An invoice holds one
+  payment date, so a deposit and a balance paid in different years both count on
+  the later one. Invoices paid before 0.18.1 have no date and count on their
+  invoice date, and the report says how many.
+- Export a PDF summary, or a spreadsheet (CSV) of the invoices behind it.
+- Expenses aren't tracked, so a report shows income, not profit.
+
 **Library** (bottom of the sidebar)
 - Invoice templates, and a library of reusable services/products with default prices.
 - Add to any invoice from the "Add saved item" menu, or push a line item into the
@@ -607,8 +623,13 @@ Saved automatically as you type. Use **File ▸ Back Up Data…** for a copy, an
 **Restore From Backup…** to load one. Point the app at a different file (e.g. in
 Dropbox) by setting `INVOICEGEN_DATA=/path/to/data.json` in the environment.
 
-The sidebar carries the two day-to-day sections (Invoices, Customers). Saved
-items sits in the bar at the bottom of the sidebar, and Settings is the standard
+The sidebar carries the day-to-day sections (Home, Invoices, Projects,
+Customers, Reports) with a count beside each. Its search field, sections and foot are the
+same in every section, so nothing moves on switching; the UI test checks that.
+Beside Home it lists jobs in production, each with a small strip of its payments,
+and recent clients, and its search looks through invoices, projects and clients.
+The film frame at the foot is what is owed, with the late part in terracotta.
+Saved items sits in the bar at the bottom of the sidebar, and Settings is the standard
 ⌘, window.
 
 Data files written by older builds are migrated on open: payment details that
@@ -657,6 +678,10 @@ Deliberately not applied:
 | `Paginator.swift` | Measures pages so rows don't split |
 | `PDFExport.swift` | Vector PDF generation, save panel, printing |
 | `SidebarView.swift` | Invoice/customer lists and section switcher |
+| `Report.swift` | What a report adds up, and its CSV |
+| `ReportView.swift` | The Reports page, chart and sidebar list |
+| `ReportExport.swift` | The report as a PDF |
+| `SidebarHome.swift` | The sidebar beside Home, and the outstanding frame |
 | `InvoiceColumns.swift` | Line item column titles, visibility, shared editor |
 | `VerificationMark.swift` | The title dissolving into its verification code |
 | `PaymentMethod.swift` | Payment method model, kinds and badge |

@@ -14,7 +14,7 @@ enum AccuracyTests {
     }
 
     static func run() -> Int32 {
-        status(); toolbar(); documents(); barcodes(); customers()
+        status(); toolbar(); documents(); barcodes(); customers(); payments(); reports()
         print(failures == 0 ? "all accuracy checks passed" : "\(failures) FAILED")
         return failures == 0 ? 0 : 1
     }
@@ -39,6 +39,111 @@ enum AccuracyTests {
         invoice.number = number
         invoice.items = [LineItem(title: "Edit", details: "", quantity: 2, price: 150)]
         return invoice
+    }
+
+    // MARK: Reports
+
+    private static func payments() {
+        print("payment dates:")
+        let old = Date(timeIntervalSince1970: 1_700_000_000)
+        var i = invoice("1")
+        i.status = .sent
+        check("nothing paid has no payment date", i.paidAt == nil)
+        i.amountPaid = 100
+        check("a part payment is dated", i.paidAt != nil)
+        i.paidAt = old
+        i.amountPaid = 120
+        check("correcting the amount keeps its date", i.paidAt == old)
+        i.setStatus(.paid)
+        check("settling the rest dates it that day", i.paidAt.map { abs($0.timeIntervalSinceNow) < 5 } == true)
+        i.paidAt = old
+        i.setStatus(.paid)
+        check("marking Paid twice keeps the date", i.paidAt == old)
+        let back = (try? JSONEncoder().encode(i)).flatMap { try? JSONDecoder().decode(Invoice.self, from: $0) }
+        check("the date is saved and read back", back?.paidAt == old && back?.amountPaid == 300)
+        i.setStatus(.sent)
+        check("taking Paid back clears it", i.paidAt == nil && i.amountPaid == 0)
+
+        var before = invoice("2")
+        before.setStatus(.paid)
+        var json = (try? JSONEncoder().encode(before)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        json["paidAt"] = nil
+        var legacy = (try? JSONSerialization.data(withJSONObject: json)).flatMap { try? JSONDecoder().decode(Invoice.self, from: $0) }
+        check("an invoice paid before dates were kept stays undated", legacy != nil && legacy?.paidAt == nil && legacy?.amountPaid == 300)
+        legacy?.setStatus(.paid)
+        check("and isn't given today's date by marking it Paid again", legacy?.paidAt == nil)
+    }
+
+    private static func reports() {
+        print("reports:")
+        let calendar = Calendar.current
+        func on(_ y: Int, _ m: Int, _ d: Int) -> Date { calendar.date(from: DateComponents(year: y, month: m, day: d, hour: 15))! }
+        let now = on(2026, 6, 15)
+        var ana = Customer(), ben = Customer()
+        ana.name = "Ana"; ben.name = "=Ben, \"B\""
+        func bill(_ number: String, _ amount: Decimal, _ who: Customer?, issued: Date, paid: Date?, code: String = "USD", part: Decimal? = nil) -> Invoice {
+            var i = Invoice()
+            i.number = number; i.customerID = who?.id; i.currencyCode = code
+            i.items = [LineItem(title: "Edit", details: "", quantity: 1, price: amount, taxable: true)]
+            i.issueDate = issued; i.dueDate = issued; i.status = .sent
+            if let part { i.amountPaid = part; i.paidAt = paid } else if let paid { i.setStatus(.paid); i.paidAt = paid }
+            return i
+        }
+        var data = AppData()
+        data.customers = [ana, ben]
+        var draft = bill("9", 5000, ana, issued: on(2026, 2, 1), paid: nil); draft.status = .draft
+        var trashed = bill("10", 5000, ana, issued: on(2026, 2, 1), paid: on(2026, 2, 2)); trashed.deletedAt = now
+        var archived = bill("4", 400, ben, issued: on(2024, 3, 1), paid: on(2024, 3, 31)); archived.archivedAt = now
+        var undated = bill("5", 50, nil, issued: on(2026, 5, 1), paid: on(2026, 5, 1)); undated.paidAt = nil
+        var taxed = bill("6", 200, ben, issued: on(2026, 4, 1), paid: nil)
+        taxed.taxRate = 10; taxed.amountPaid = 110; taxed.paidAt = on(2026, 6, 15)
+        data.invoices = [
+            bill("1", 1000, ana, issued: on(2025, 12, 20), paid: on(2026, 1, 9)),   // billed one year, paid the next
+            bill("2", 300, ana, issued: on(2025, 3, 1), paid: on(2025, 3, 11)),
+            bill("3", 700, ben, issued: on(2025, 9, 1), paid: on(2025, 9, 11)),
+            archived, undated, taxed,
+            bill("7", 80, ana, issued: on(2026, 3, 1), paid: on(2026, 3, 2), code: "EUR"),
+            draft, trashed]
+
+        let ytd = Report(data: data, period: .yearToDate, now: now)
+        check("money counts in the year it was paid", ytd.received == 1160, "\(ytd.received)")
+        check("and an invoice in the year it was sent", ytd.invoiced == 270 && ytd.invoiceCount == 2, "\(ytd.invoiced)")
+        check("what is still owed", ytd.owed == 110, "\(ytd.owed)")
+        check("the tax share of a part payment", ytd.tax == 10, "\(ytd.tax)")
+        check("paying clients leaves out invoices with nobody on them", ytd.payingClients == 2)
+        check("days to pay uses settled, dated invoices", ytd.daysToPay == 20, "\(ytd.daysToPay ?? -1)")
+        check("undated payments are counted and said", ytd.undated == 1 && ReportExport.notes(ytd).contains { $0.contains("1 payment has") })
+        check("compared with the same dates last year", ytd.before == 300 && ytd.change()?.hasPrefix("Up 287%") == true, ytd.change() ?? "none")
+        check("clients ranked by what they paid", ytd.clients.map(\.name) == ["Ana", ben.displayName, "No customer"])
+
+        let y2025 = Report(data: data, period: .year(2025), now: now)
+        check("a past year", y2025.received == 1000 && y2025.invoiced == 2000 && y2025.buckets.count == 12, "\(y2025.received), \(y2025.invoiced)")
+        check("2024 includes what was archived", Report(data: data, period: .year(2024), now: now).received == 400)
+        let year = Report(data: data, period: .twelveMonths, now: now)
+        check("the last 12 months are 12 bars", year.buckets.count == 12 && year.received == 1860, "\(year.buckets.count), \(year.received)")
+        let three = Report(data: data, period: .threeYears, now: now), all = Report(data: data, period: .all, now: now)
+        check("three years and all time", three.buckets.count == 36 && three.received == 2560 && all.received == 2560)
+        for r in [ytd, y2025, year, three, all] {
+            check("\(r.period.short): bars and clients add up to the totals",
+                  r.buckets.reduce(0) { $0 + $1.received } == r.received && r.buckets.reduce(0) { $0 + $1.invoiced } == r.invoiced
+                  && r.clients.reduce(0) { $0 + $1.received } == r.received && r.clients.reduce(0) { $0 + $1.invoiced } == r.invoiced)
+        }
+        check("euros are reported on their own", Report(data: data, period: .yearToDate, currency: "EUR", now: now).received == 80
+              && Report.currencies(data) == ["USD", "EUR"])
+        check("years on offer", Report.pastYears(data, now: now) == [2025, 2024])
+        check("periods survive being saved", (ReportPeriod.rolling + [.year(2024)]).allSatisfy { ReportPeriod(rawValue: $0.rawValue) == $0 }
+              && ReportPeriod(rawValue: "junk") == nil)
+        let nothing = Report(data: AppData(), period: .all, now: now)
+        check("no invoices is an empty report, not a crash", nothing.isEmpty && nothing.change() == nil)
+
+        let csv = ytd.csv(customers: data.customers, projects: [])
+        check("the spreadsheet has a row per invoice", csv.components(separatedBy: "\r\n").count == ytd.invoices.count + 2)
+        check("names can't break it or run as a formula", csv.contains("\"'=Ben, \"\"B\"\"\""), csv)
+        let rows = (0..<80).map { ReportExport.Row.line("\($0)", [1]) }
+        let pages = ReportExport.pages([.heading("A", [])] + rows + [.heading("B", [])] + rows)
+        check("no heading is left alone at the foot of a page", pages.allSatisfy { if case .heading = $0.last { return false } else { return true } }
+              && pages.joined().filter { if case .line = $0 { return true } else { return false } }.count == 160)
+        check("and every page of a table has its headings", pages.allSatisfy { if case .heading = $0.first { return true } else { return false } })
     }
 
     // MARK: Paid

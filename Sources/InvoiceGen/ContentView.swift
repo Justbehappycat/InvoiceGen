@@ -167,6 +167,8 @@ struct ContentView: View {
                     art: .iris(nil)
                 )
             }
+        case .reports:
+            ReportView()
         case .items:
             CatalogView()
         case .settings:

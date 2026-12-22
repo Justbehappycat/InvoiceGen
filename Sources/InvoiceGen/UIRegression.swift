@@ -247,7 +247,47 @@ enum UIRegression {
                 UIShot.writePNG(of: window, to: directory + (look == .aqua ? "/home-light.png" : "/home.png"))
             }
         }
-        check("Home names what it is owed", readAccessibilityTree().contains { $0.name.contains("Outstanding") || $0.value.contains("Outstanding") })
+        check("Home names what it is owed", readAccessibilityTree().contains { $0.name.contains("Due in 30 days") || $0.value.contains("Due in 30 days") })
+
+        // The sidebar's own controls stay put whichever section is open.
+        let fixed = ["Home", "Invoices", "Projects", "Customers", "Reports", "New Invoice", "Import Contract", "Settings"]
+        func places() -> [String: NSRect] {
+            var found: [String: NSRect] = [:]
+            for node in readAccessibilityTree() where node.role == "AXButton" && fixed.contains(node.name) && found[node.name] == nil {
+                found[node.name] = node.frame
+            }
+            return found
+        }
+        let atHome = places()
+        check("the sidebar's controls were found (\(atHome.count) of \(fixed.count))", atHome.count == fixed.count)
+        for name in ["Invoices", "Projects", "Customers", "Reports", "Home"] {
+            guard press(name) else { check("\(name) can be pressed", false); continue }
+            let now = places()
+            let moved = fixed.filter { now[$0] != atHome[$0] }
+            check("nothing in the sidebar moves on opening \(name)" + (moved.isEmpty ? "" : ": \(moved.map { "\($0) \(atHome[$0] ?? .zero) -> \(now[$0] ?? .zero)" })"), moved.isEmpty)
+        }
+        // Reports, over a few years of made-up work.
+        let beforeReports = store.data
+        let clients = store.data.customers
+        for n in 0..<46 {
+            var i = extra("\(200 + n)", 0, Decimal(600 + (n * 737) % 3400), -20 * n - 3, .sent)
+            i.customerID = clients[(n * n + n / 3) % clients.count].id
+            i.issueDate = Calendar.current.date(byAdding: .day, value: -20, to: i.dueDate)!
+            i.projectID = n % 3 == 0 ? store.data.projects[0].id : nil
+            if n > 1 { i.setStatus(.paid); i.paidAt = Calendar.current.date(byAdding: .day, value: 4 + n % 9, to: i.issueDate) }
+            store.data.invoices.append(i)
+        }
+        check("Reports opens", press("Reports") && find(in: app, { _, n, _ in n.hasPrefix("Received") }) != nil)
+        if let directory = shots { UIShot.writePNG(of: window, to: directory + "/report.png") }
+        check("a period can be picked", press("Last 3 years"))
+        if let directory = shots {
+            UIShot.writePNG(of: window, to: directory + "/report-3y.png")
+            let report = Report(data: store.data, period: .twelveMonths)
+            try? ReportExport.pdf(report, business: store.data.business)?.write(to: URL(fileURLWithPath: directory + "/report.pdf"))
+        }
+        check("and put back", press("\(Calendar.current.component(.year, from: Date())) so far") && press("Home"))
+        store.data = beforeReports
+        settle()
         let count = store.data.invoices.count
         check("Bill it makes a draft and opens it", press("Bill it") && store.data.invoices.count == count + 1
               && store.data.invoices.contains { $0.id == focus.invoiceID && $0.status == .draft && $0.total == 2000 })
@@ -776,7 +816,7 @@ extension UIRegression {
             i.issueDate = day(due - 14)
             i.dueDate = day(due)
             i.items = items
-            if status == .paid { i.amountPaid = i.total }
+            if status == .paid { i.amountPaid = i.total; i.paidAt = day(due - 4) }
             return i
         }
         var project = Project()
@@ -867,6 +907,30 @@ extension UIRegression {
             ok = shoot(window, "\(directory)/\(name).png", inset: paneOnly) && ok
             window.orderOut(nil)
         }
+
+        // A report needs a couple of years behind it.
+        let store = AppStore.shared, before = store.data
+        var third = Customer(), fourth = Customer()
+        third.name = "Juniper Audio"
+        fourth.name = "Pine Street Films"
+        store.data.customers += [third, fourth]
+        let clients = store.data.customers
+        for n in 0..<34 {
+            var i = Invoice()
+            i.number = String(1035 - n)
+            i.customerID = clients[(n * n + n / 3) % clients.count].id
+            i.issueDate = Calendar.current.date(byAdding: .day, value: -20 * n - 45, to: Date())!
+            i.dueDate = Calendar.current.date(byAdding: .day, value: 14, to: i.issueDate)!
+            i.items = [LineItem(title: "Edit", details: "", quantity: 1,
+                                price: Decimal(600 + (n * 737) % 3400 / 50 * 50), taxable: false)]
+            i.setStatus(.paid)
+            i.paidAt = Calendar.current.date(byAdding: .day, value: 6 + n % 11, to: i.issueDate)
+            store.data.invoices.append(i)
+        }
+        let (reports, _) = UIShot.host(.init(name: "report", width: 1340, height: 1060, section: .reports, dark: true))
+        ok = shoot(reports, "\(directory)/report.png", inset: paneOnly) && ok
+        reports.orderOut(nil)
+        store.data = before
 
         // Real answers from the real model, not a mock-up of one.
         if OnDeviceAssist.isReady {

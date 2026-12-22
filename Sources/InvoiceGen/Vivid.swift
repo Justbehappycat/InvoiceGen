@@ -44,6 +44,7 @@ extension SidebarSection {
         case .invoices: return 0x78AEBF
         case .projects: return 0xA89A33
         case .customers: return 0xBA7C65
+        case .reports: return 0xA89889
         case .items: return 0x95A478
         case .settings: return 0x6B7E7D
         }
@@ -78,12 +79,13 @@ struct CustomerMark: View {
 /// The small label over a value, as on a slate.
 struct SlateLabel: View {
     let text: String
-    init(_ text: String) { self.text = text }
+    let color: Color
+    init(_ text: String, color: Color = .secondary) { self.text = text; self.color = color }
     var body: some View {
         Text(text.uppercased())
             .font(.system(size: 9.5, weight: .medium, design: .monospaced))
             .tracking(0.6)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(color)
             .lineLimit(1)
             .accessibilityLabel(text)
     }

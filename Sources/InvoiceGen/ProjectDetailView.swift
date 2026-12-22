@@ -196,9 +196,7 @@ struct ProjectDetailView: View {
     private var frames: [FilmStrip.Frame] {
         project.milestones.sorted { $0.dueDate < $1.dueDate }.map { milestone in
             let invoice = store.billedInvoice(for: milestone)
-            let tone: StatusTone? = invoice.map {
-                $0.isOverdue ? .overdue : $0.status == .paid ? .paid : $0.status == .sent ? .sent : .draft
-            }
+            let tone = invoice?.tone
             let status = invoice.map { $0.isOverdue ? "Overdue" : $0.status == .paid ? "Paid" : $0.status == .sent ? "Sent" : "Draft" }
             return .init(id: milestone.id, name: milestone.displayName,
                          amount: Fmt.currency(milestone.amount, code: currency),

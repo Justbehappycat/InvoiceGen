@@ -10,6 +10,8 @@ struct TitleArt: View {
         case iris(UUID?)
         case bars
         case leader
+        /// Level meters, for a report.
+        case levels
     }
 
     let kind: Kind
@@ -22,6 +24,7 @@ struct TitleArt: View {
             case .iris(let id): Self.iris(context, size, Vivid.mark(for: id))
             case .bars: Self.bars(context, size)
             case .leader: Self.leader(context, size)
+            case .levels: Self.levels(context, size)
             }
         }
         .background(Self.ground)
@@ -137,6 +140,25 @@ struct TitleArt: View {
         }
     }
 
+    private static func levels(_ context: GraphicsContext, _ size: CGSize) {
+        let steps = 11, gap: CGFloat = 3
+        let tall = (size.height - gap) / CGFloat(steps), wide = tall * 2.1
+        var x = size.width * 0.36, n = 0
+        while x < size.width {
+            // Rises across the card with a beat to it, like a good year.
+            let t = (x - size.width * 0.36) / (size.width * 0.64)
+            let lit = Int((0.24 + 0.50 * t + 0.20 * sin(CGFloat(n) * 1.9)) * CGFloat(steps))
+            for step in 0..<steps {
+                let hex = step >= 8 ? 0xBA7C65 : step >= 6 ? 0xA89A33 : step >= 3 ? 0x95A478 : 0x3E6A69
+                let box = CGRect(x: x, y: size.height - CGFloat(step + 1) * tall, width: wide - gap, height: tall - gap)
+                context.fill(Path(roundedRect: box, cornerRadius: 2),
+                             with: .color(step < lit ? Vivid.color(hex) : .white.opacity(0.045)))
+            }
+            x += wide
+            n += 1
+        }
+    }
+
     private static func leader(_ context: GraphicsContext, _ size: CGSize) {
         let h = size.height, c = CGPoint(x: size.width * 0.78, y: h / 2)
         let line = GraphicsContext.Shading.color(Vivid.color(0xA89889))
@@ -208,6 +230,24 @@ struct TitleCard<Actions: View>: View {
     }
 }
 
+/// Bare film: near-black with a row of perforations along each edge.
+struct FilmBase: View {
+    var body: some View {
+        Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Vivid.color(0x101415)))
+            var x: CGFloat = 8
+            while x < size.width - 8 {
+                for y in [5, size.height - 11] {
+                    context.fill(Path(roundedRect: CGRect(x: x, y: y, width: 8, height: 6), cornerRadius: 1.5),
+                                 with: .color(.white.opacity(0.22)))
+                }
+                x += 16
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// A job's payments as a strip of film, a frame each, coloured by where the
 /// money has got to.
 struct FilmStrip: View {
@@ -239,20 +279,7 @@ struct FilmStrip: View {
             .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
         }
         .frame(height: 84)
-        .background {
-            Canvas { context, size in
-                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Vivid.color(0x101415)))
-                var x: CGFloat = 8
-                while x < size.width - 8 {
-                    for y in [5, size.height - 11] {
-                        context.fill(Path(roundedRect: CGRect(x: x, y: y, width: 8, height: 6), cornerRadius: 1.5),
-                                     with: .color(.white.opacity(0.22)))
-                    }
-                    x += 16
-                }
-            }
-            .accessibilityHidden(true)
-        }
+        .background { FilmBase() }
         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 
@@ -289,12 +316,14 @@ struct FactCell: View {
     let value: String
     var tint: Color = .primary
     var first = false
+    var note = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             SlateLabel(label)
             Text(value).font(.system(size: 18, weight: .semibold)).monospacedDigit()
                 .foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.6)
+            if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)

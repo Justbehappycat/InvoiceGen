@@ -2349,6 +2349,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     case invoices
     case projects
     case customers
+    case reports
     case items
     case settings
 
@@ -2360,6 +2361,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .invoices: return "Invoices"
         case .projects: return "Projects"
         case .customers: return "Customers"
+        case .reports: return "Reports"
         case .items: return "Items"
         case .settings: return "Settings"
         }
@@ -2371,6 +2373,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .invoices: return "doc.text"
         case .projects: return "folder"
         case .customers: return "person.2"
+        case .reports: return "chart.bar"
         case .items: return "shippingbox"
         case .settings: return "gearshape"
         }

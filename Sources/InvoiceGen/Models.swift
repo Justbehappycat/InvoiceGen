@@ -339,7 +339,15 @@ struct Invoice: Identifiable, Codable, Hashable {
     var taxLabel: String = "Tax"
     var taxRate: Decimal = 0
 
-    var amountPaid: Decimal = 0
+    var amountPaid: Decimal = 0 {
+        didSet {
+            if amountPaid == 0 { paidAt = nil } else if oldValue == 0, paidAt == nil { paidAt = Date() }
+        }
+    }
+    /// The day the money came in, for reports. Filled in when a payment is
+    /// recorded and correctable on the invoice. Nil on invoices paid before
+    /// the app kept it, and never guessed: see `receivedOn`.
+    var paidAt: Date?
 
     var notes: String = ""
     var footerMessage: String = ""
@@ -368,7 +376,7 @@ struct Invoice: Identifiable, Codable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, number, poNumber, title, customerID, projectID, issueDate, dueDate, items
-        case discountIsPercent, discountValue, taxLabel, taxRate, amountPaid
+        case discountIsPercent, discountValue, taxLabel, taxRate, amountPaid, paidAt
         case notes, footerMessage, currencyCode, status, createdAt, paymentMethods, columns
         case archivedAt, deletedAt, publishedID, publishedAt
     }
@@ -391,6 +399,7 @@ struct Invoice: Identifiable, Codable, Hashable {
         taxLabel = try c.decodeIfPresent(String.self, forKey: .taxLabel) ?? "Tax"
         taxRate = try c.decodeIfPresent(Decimal.self, forKey: .taxRate) ?? 0
         amountPaid = try c.decodeIfPresent(Decimal.self, forKey: .amountPaid) ?? 0
+        paidAt = try c.decodeIfPresent(Date.self, forKey: .paidAt)
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
         footerMessage = try c.decodeIfPresent(String.self, forKey: .footerMessage) ?? ""
         currencyCode = try c.decodeIfPresent(String.self, forKey: .currencyCode) ?? "USD"
@@ -436,12 +445,17 @@ struct Invoice: Identifiable, Codable, Hashable {
     /// would go on showing nothing due and could never be overdue.
     mutating func setStatus(_ new: InvoiceStatus) {
         if new == .paid {
+            // The day it was settled, not the day of a deposit before it.
+            if status != .paid, amountDue != 0 || paidAt == nil { paidAt = Date() }
             amountPaid = total
         } else if status == .paid, amountDue <= 0 {
             amountPaid = 0
         }
         status = new
     }
+
+    /// The day a report counts its payment on.
+    var receivedOn: Date { paidAt ?? issueDate }
 
     var isArchived: Bool { archivedAt != nil }
     var isTrashed: Bool { deletedAt != nil }

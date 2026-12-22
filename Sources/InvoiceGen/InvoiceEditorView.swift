@@ -146,8 +146,9 @@ struct InvoiceEditorView: View {
     /// second, competing set of shapes.
     @ToolbarContentBuilder
     private var invoiceToolbar: some ToolbarContent {
-        // Beside the title: what state this invoice is in.
-        ToolbarItem(placement: .navigation) {
+        // What state this invoice is in. With its other controls, not on the
+        // left: there it pushed New Invoice along whenever one was open.
+        ToolbarItem(placement: .primaryAction) {
             HStack(spacing: 6) {
                 Picker("Status", selection: Binding(
                     get: { invoice.status }, set: { store.setStatus($0, on: invoice.id) }
@@ -686,6 +687,18 @@ struct InvoiceEditorView: View {
                 }
                 GridRow { Text("Payment due").foregroundStyle(.secondary); dueDateField }
                 GridRow { Text("Term").foregroundStyle(.secondary); termsButtons }
+                if invoice.amountPaid != 0 {
+                    GridRow {
+                        Text("Paid on").foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 3) {
+                            DateField(label: "Paid on", date: Binding(get: { invoice.receivedOn }, set: { invoice.paidAt = $0 }))
+                            if invoice.paidAt == nil {
+                                Text("Not recorded. Reports use the invoice date.")
+                                    .font(.caption).foregroundStyle(.secondary).fixedSize()
+                            }
+                        }
+                    }
+                }
             }
             .padding(16)
         }
