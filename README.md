@@ -12,6 +12,8 @@ no subscription, and no server holding your clients and bank details.
 ## What you can do
 
 - **Make invoices** with line items, discounts, tax and partial payments, then export a PDF or print.
+- **See what needs you first.** Home shows what's owed, what's late and what's coming up, each with a button for the next step.
+- **Send it by email.** Send invoice opens an email with the PDF attached, ready for you to check and send.
 - **Track who owes you.** Draft, Sent and Paid, with overdue flagged for you. Exporting a draft offers to mark it as sent.
 - **Run a job as a project**, with a contract total, a payment schedule and its invoices in one place.
 - **Import a contract** so a PDF becomes a client and a payment schedule.
@@ -21,11 +23,17 @@ no subscription, and no server holding your clients and bank details.
 
 Works in light and dark, and also has saved items, templates, bulk edits, archive and trash.
 
+## Home
+
+Open the app and see where the money is: who owes you, what's late, and which payments are ready to bill, on one timeline.
+
+![Home: amounts owed, overdue, due soon and not billed yet, a payment timeline by client, and a list of what needs attention](docs/images/home.png)
+
 ## Projects
 
-One job, its schedule, and what it still owes. Turn a scheduled payment into an invoice when it's due, or bill every unbilled payment at once, as separate invoices or as one invoice with a line for each.
+One job, its schedule, and what it still owes. The filmstrip has a frame for each payment, colored by where it stands. Turn a scheduled payment into an invoice when it's due, or bill every unbilled payment at once, as separate invoices or as one invoice with a line for each.
 
-![A project with its contract total, money summary, payment schedule and invoices](docs/images/project.png)
+![A project with its poster, a filmstrip of payments, money summary, payment schedule and invoices](docs/images/project.png)
 
 ## On-device AI
 

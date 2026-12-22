@@ -22,6 +22,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         // view of scroll views, and AppKit will happily shrink the window to it
         // — hence the explicit frame on the root view and on the window.
         let root = SettingsView()
+            .textFieldStyle(BoxedFieldStyle())
             .environmentObject(store)
             .environmentObject(focus)
             .frame(minWidth: 900, idealWidth: size.width, minHeight: 620, idealHeight: size.height)

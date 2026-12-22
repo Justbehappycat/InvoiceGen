@@ -39,8 +39,28 @@ Requires Xcode command line tools (Swift 5.9+). macOS 13 or newer.
   and offers the way back.
 - The sidebar leads with what still needs doing: overdue first, then unpaid by
   soonest due date, then paid — visible and searchable, just sunk to the bottom.
-- "Today" beside the invoice date moves it to today and drags the due date with
-  it, so a 30-day invoice stays a 30-day invoice.
+- The app opens on Home: what clients owe (sent and unpaid, by currency), a
+  payment timeline with a track per client and the playhead at today, and a
+  table of what needs attention. Drafts aren't owed yet,
+  so they are listed to finish and left out of the total. A dashed block is a
+  scheduled payment with no invoice.
+- An invoice reads top down by how often each part is used: client and one brass
+  button for the next step (Send invoice, Mark paid, Follow up), a slate of
+  labelled facts, then the items and totals. Discount, tax, part payment and note appear
+  when added; number, P.O., title, currency and footer are under More details.
+- Send invoice and Follow up open an email with the PDF attached and never send
+  it. With no mail app set up they save the PDF instead.
+- Click the dates for both dates, "Today" and the payment terms. "Today" moves
+  the invoice date to today and drags the due date with it, so a 30-day invoice
+  stays a 30-day invoice.
+- Projects, customers, saved items and settings open on a title card
+  (`TitleArt.swift`). The art is drawn from the project's or customer's id, so it
+  never changes. A project's payments run under it as a strip of film, a frame
+  each, coloured by status.
+- Colours come from one palette (`Vivid.swift`): brass means now, terracotta
+  overdue, sage paid, sky sent. Each customer keeps one colour.
+- Every text box shares one style, set once per window (`BoxedFieldStyle`).
+  "Taxable" shows on lines only when the invoice charges tax.
 - Duplicate any invoice, save one as a named template, or apply a template to the
   invoice you're editing (Reuse menu).
 - Templates carry items, terms, tax, notes and payment details — not the customer

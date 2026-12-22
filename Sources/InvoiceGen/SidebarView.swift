@@ -37,26 +37,38 @@ struct SidebarView: View {
     @AppStorage("invoiceScope") private var scope: InvoiceScope = .active
     @State private var isImportingContract = false
 
-    /// Only the two day-to-day sections switch here. Saved items and Settings
+    /// Only the day-to-day sections switch here. Saved items and Settings
     /// live in the bar at the bottom: they are set-up, not daily work.
-    private static let primarySections: [SidebarSection] = [.invoices, .projects, .customers]
+    private static let primarySections: [SidebarSection] = [.home, .invoices, .projects, .customers]
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Section", selection: $section) {
+            VStack(spacing: 1) {
                 ForEach(Self.primarySections) { item in
-                    Text(item.label).tag(item)
+                    Button { section = item } label: {
+                        HStack(spacing: 8) {
+                            SectionIcon(section: item)
+                            Text(item.label).fontWeight(section == item ? .semibold : .regular)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
+                        .background(Color.primary.opacity(section == item ? 0.1 : 0),
+                                    in: RoundedRectangle(cornerRadius: Metrics.corner, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(item.label)
+                    .accessibilityAddTraits(section == item ? .isSelected : [])
                 }
             }
-            .pickerStyle(.segmented)
-            .controlSize(.small)
-            .labelsHidden()
-            .padding(.horizontal, 8)
-            .padding(.vertical, 8)
+            .padding(8)
 
             Divider()
 
             switch section {
+            // Home has the list that matters; a second one beside it is noise.
+            case .home: Spacer(minLength: 0)
             case .customers: customerList
             case .projects: projectList
             default: invoiceList
@@ -106,7 +118,7 @@ struct SidebarView: View {
             Label {
                 Text("Import Contract")
             } icon: {
-                Image(systemName: "sparkles").foregroundStyle(Color.accentColor)
+                Image(systemName: "sparkles").foregroundStyle(Vivid.brass)
             }
             .frame(maxWidth: .infinity)
         }
@@ -127,7 +139,7 @@ struct SidebarView: View {
                 )
             }
             .buttonStyle(.borderless)
-            .foregroundStyle(section == .items ? Color.accentColor : Color.primary)
+            .foregroundStyle(section == .items ? Vivid.accent : Color.primary)
             .help("Reusable services, prices and invoice templates")
 
             Spacer()
@@ -202,7 +214,9 @@ struct SidebarView: View {
 
     private var invoiceList: some View {
         List(selection: Binding(
-            get: { focus.selectedInvoiceIDs },
+            // Nothing is lit while another screen is showing, or clicking the
+            // invoice you last had open would change nothing and go nowhere.
+            get: { section == .invoices ? focus.selectedInvoiceIDs : [] },
             set: { (newValue: Set<UUID>) in
                 focus.select(newValue)
                 // Picking an invoice means "show me that invoice", even when
@@ -378,18 +392,19 @@ struct SidebarView: View {
     }
 
     private var summaryBar: some View {
-        // Archived and trashed invoices are not outstanding work.
-        let outstanding = store.activeInvoices
-            .filter { $0.status != .paid }
-            .reduce(Decimal(0)) { $0 + $1.amountDue }
-        let overdue = store.activeInvoices.filter(\.isOverdue).count
+        // The same sums as Home: sent and unpaid, each currency on its own.
+        let summary = HomeSummary(data: store.data)
+        let overdue = summary.overdueCount
+        let outstanding = summary.owed.isEmpty
+            ? Fmt.currency(0, code: store.data.business.currencyCode)
+            : summary.owed.map { Fmt.currency($0.amount, code: $0.code) }.joined(separator: " + ")
         return HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Outstanding")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(Fmt.currency(outstanding, code: store.data.business.currencyCode))
-                    .font(.callout.weight(.semibold))
+                Text(outstanding)
+                    .font(.callout.weight(.semibold)).monospacedDigit()
             }
             Spacer()
             if overdue > 0 {
@@ -433,6 +448,8 @@ struct SidebarView: View {
                 let totals = store.totals(forProject: project.id)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
+                        Circle().fill(Vivid.color(Vivid.mark(for: project.customerID))).frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
                         Text(project.displayName).font(.body)
                         if project.isArchived {
                             Image(systemName: "archivebox")
@@ -514,6 +531,9 @@ struct SidebarView: View {
         if totals.outstanding > 0 {
             return "\(Fmt.currency(totals.outstanding, code: code)) outstanding"
         }
+        if totals.invoiced > totals.paid {
+            return "\(Fmt.currency(totals.invoiced - totals.paid, code: code)) in drafts"
+        }
         if totals.invoiced > 0 {
             return "\(Fmt.currency(totals.invoiced, code: code)) invoiced · paid up"
         }
@@ -526,10 +546,13 @@ struct SidebarView: View {
     private var customerList: some View {
         List(selection: Binding(get: { focus.customerID }, set: { focus.customerID = $0 })) {
                 ForEach(filteredCustomers) { customer in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(customer.displayName).font(.body)
-                        if !customer.email.isEmpty {
-                            Text(customer.email).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        CustomerMark(customer: customer)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(customer.displayName).font(.body)
+                            if !customer.email.isEmpty {
+                                Text(customer.email).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .padding(.vertical, 2)

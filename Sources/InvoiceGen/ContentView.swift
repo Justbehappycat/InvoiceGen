@@ -83,6 +83,8 @@ struct ContentView: View {
             .frame(minWidth: 680)
         }
         .navigationSplitViewStyle(.balanced)
+        .textFieldStyle(BoxedFieldStyle())
+        .tint(Vivid.accent)
         .alert(alertTitle, isPresented: $showNotice, presenting: shownNotice) { notice in
             switch notice {
             case .unreadableData:
@@ -124,6 +126,8 @@ struct ContentView: View {
     @ViewBuilder
     private var detail: some View {
         switch section {
+        case .home:
+            HomeView()
         case .invoices:
             if focus.isMultiSelecting {
                 BulkInvoiceView()
@@ -134,7 +138,8 @@ struct ContentView: View {
                 EmptyStateView(
                     systemImage: "doc.text",
                     title: "No invoice selected",
-                    message: "Pick an invoice on the left, or press ⌘N to start a new one."
+                    message: "Pick an invoice on the left, or press ⌘N to start a new one.",
+                    art: .leader
                 )
             }
         case .projects:
@@ -146,7 +151,8 @@ struct ContentView: View {
                     systemImage: "folder",
                     title: "No project selected",
                     message: "A project holds one job: its payment schedule, its invoices, "
-                           + "and what is still owed on it."
+                           + "and what is still owed on it.",
+                    art: .poster(nil)
                 )
             }
         case .customers:
@@ -157,7 +163,8 @@ struct ContentView: View {
                 EmptyStateView(
                     systemImage: "person.2",
                     title: "No customer selected",
-                    message: "Customers you save here are remembered and reusable on every invoice."
+                    message: "Customers you save here are remembered and reusable on every invoice.",
+                    art: .iris(nil)
                 )
             }
         case .items:
@@ -176,6 +183,8 @@ struct InvoiceRow: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
+                    Circle().fill(Vivid.color(Vivid.mark(for: customer?.id))).frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
                     Text("#\(invoice.number)").font(.body.weight(.semibold))
                     Text(customer?.displayName ?? "No customer")
                         .font(.body)
@@ -257,13 +266,21 @@ struct EmptyStateView: View {
     let systemImage: String
     let title: String
     let message: String
+    var art: TitleArt.Kind?
 
     var body: some View {
         VStack(spacing: 10) {
+            if let art {
+                TitleArt(kind: art)
+                    .frame(width: 320, height: 134)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .padding(.bottom, 8)
+            } else {
             Image(systemName: systemImage)
                 .font(.system(size: 40))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
+            }
             Text(title).font(.title3.weight(.semibold))
             Text(message)
                 .font(.callout)

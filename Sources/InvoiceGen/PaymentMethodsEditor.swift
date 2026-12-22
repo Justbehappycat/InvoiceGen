@@ -114,7 +114,7 @@ private struct PaymentMethodRow: View {
                 .labelsHidden()
                 .frame(width: 140)
 
-                TextField("Label shown on the invoice", text: $method.title)
+                TextField(hint: "Label shown on the invoice", text: $method.title)
 
                 if method.kind == .bank || method.kind == .wire {
                     Picker("Bank", selection: Binding(
@@ -175,7 +175,7 @@ private struct PaymentMethodRow: View {
                             .frame(width: 130, alignment: .leading)
                             .foregroundStyle(.secondary)
                     } else {
-                        TextField("Label", text: fieldBinding.label)
+                        TextField(hint: "Label", text: fieldBinding.label)
                             .frame(width: 130)
                     }
 

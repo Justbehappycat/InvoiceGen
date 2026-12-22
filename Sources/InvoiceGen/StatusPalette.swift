@@ -29,33 +29,33 @@ enum StatusTone: CaseIterable {
         }
     }
 
-    /// The system hue the badge is tinted with.
+    /// The palette colour the badge is tinted with.
     var hue: NSColor {
         switch self {
-        case .draft: return .systemGray
-        case .sent: return .systemBlue
-        case .paid: return .systemGreen
-        case .overdue: return .systemOrange
+        case .draft: return Vivid.ns(0x849D9F)
+        case .sent: return Vivid.ns(0x78AEBF)
+        case .paid: return Vivid.ns(0x95A478)
+        case .overdue: return Vivid.ns(0xBA7C65)
         }
     }
 
     /// Text on light surfaces: the hue darkened until it passes.
     var lightText: (r: Int, g: Int, b: Int) {
         switch self {
-        case .draft: return (0x57, 0x57, 0x5A)
-        case .sent: return (0x00, 0x56, 0xA1)
-        case .paid: return (0x1B, 0x65, 0x2D)
-        case .overdue: return (0x85, 0x49, 0x15)
+        case .draft: return (0x48, 0x5A, 0x5C)
+        case .sent: return (0x1D, 0x60, 0x75)
+        case .paid: return (0x4D, 0x5C, 0x2E)
+        case .overdue: return (0x8E, 0x3D, 0x1E)
         }
     }
 
     /// Text on dark surfaces: the hue lightened until it passes.
     var darkText: (r: Int, g: Int, b: Int) {
         switch self {
-        case .draft: return (0xC8, 0xC8, 0xCB)
-        case .sent: return (0x85, 0xCA, 0xFF)
-        case .paid: return (0x7F, 0xE2, 0x97)
-        case .overdue: return (0xFF, 0xBF, 0x85)
+        case .draft: return (0xC2, 0xCE, 0xCF)
+        case .sent: return (0xA1, 0xD7, 0xE8)
+        case .paid: return (0xC3, 0xD2, 0xA6)
+        case .overdue: return (0xED, 0xBE, 0xAC)
         }
     }
 

@@ -9,71 +9,19 @@ struct CustomerDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                GroupBox {
-                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-                        GridRow {
-                            Text("Business name")
-                            TextField("Acme LLC", text: $customer.name)
-                        }
-                        GridRow {
-                            Text("Contact name")
-                            TextField("Jane Doe", text: $customer.contactName)
-                        }
-                        GridRow {
-                            Text("Email")
-                            TextField("billing@acme.com", text: $customer.email)
-                        }
-                        GridRow {
-                            Text("Phone")
-                            TextField("", text: $customer.phone)
-                        }
+                TitleCard(kind: .iris(customer.id), label: "Customer", title: customer.displayName,
+                          detail: [customer.contactName, customer.email].filter { !$0.isEmpty }.joined(separator: " · ")) {
+                    Button {
+                        let invoice = store.newInvoice(customerID: customer.id)
+                        focus.invoiceID = invoice.id
+                        focus.requestedSection = .invoices
+                    } label: {
+                        Label("New invoice", systemImage: "plus")
                     }
-                    .padding(6)
-                } label: {
-                    Text("Contact").font(.headline)
+                    .buttonStyle(NextStepButtonStyle())
+                    .help("New invoice for this customer")
                 }
-
-                GroupBox {
-                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-                        GridRow {
-                            Text("Address")
-                            TextField("Street", text: $customer.addressLine1)
-                        }
-                        GridRow {
-                            Text("")
-                            TextField("Suite / unit", text: $customer.addressLine2)
-                        }
-                        GridRow {
-                            Text("City")
-                            TextField("", text: $customer.city)
-                        }
-                        GridRow {
-                            Text("State / region")
-                            TextField("", text: $customer.region)
-                        }
-                        GridRow {
-                            Text("Postal code")
-                            TextField("", text: $customer.postalCode)
-                        }
-                        GridRow {
-                            Text("Country")
-                            TextField("", text: $customer.country)
-                        }
-                    }
-                    .padding(6)
-                } label: {
-                    Text("Address").font(.headline)
-                }
-
-                GroupBox {
-                    TextEditor(text: $customer.notes)
-                        .frame(height: 90)
-                        .overlay(RoundedRectangle(cornerRadius: Metrics.corner).stroke(Color.secondary.opacity(0.3)))
-                        .padding(6)
-                } label: {
-                    Text("Internal notes").font(.headline)
-                }
-
+                figures
                 GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
                         let invoices = store.invoices(for: customer.id)
@@ -94,32 +42,75 @@ struct CustomerDetailView: View {
                                     }
                                     .buttonStyle(.borderless)
                                 }
-                                Divider()
-                            }
-                            HStack {
-                                Text("Total billed").font(.callout.weight(.semibold))
-                                Spacer()
-                                Text(Fmt.currency(
-                                    invoices.reduce(Decimal(0)) { $0 + $1.total },
-                                    code: store.data.business.currencyCode
-                                ))
-                                .font(.callout.weight(.semibold))
+                                if invoice.id != invoices.last?.id { Divider() }
                             }
                         }
                     }
                     .padding(6)
                 } label: {
-                    Text("History").font(.headline)
+                    Text("Invoices").font(.headline)
+                }
+
+                GroupBox {
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                        GridRow {
+                            Text("Business name").frame(width: 100, alignment: .leading)
+                            TextField("", text: $customer.name)
+                        }
+                        GridRow {
+                            Text("Contact name")
+                            TextField("", text: $customer.contactName)
+                        }
+                        GridRow {
+                            Text("Email")
+                            TextField("", text: $customer.email)
+                        }
+                        GridRow {
+                            Text("Phone")
+                            TextField("", text: $customer.phone)
+                        }
+                    }
+                    .padding(6)
+                } label: {
+                    Text("Contact").font(.headline)
+                }
+
+                GroupBox {
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                        GridRow {
+                            Text("Address").frame(width: 100, alignment: .leading)
+                            TextField(hint: "Street", text: $customer.addressLine1)
+                        }
+                        GridRow {
+                            Text("")
+                            TextField(hint: "Suite / unit", text: $customer.addressLine2)
+                        }
+                        GridRow {
+                            Text("City")
+                            HStack(spacing: 8) {
+                                TextField(hint: "City", text: $customer.city)
+                                TextField(hint: "State", text: $customer.region).frame(width: 90)
+                                TextField(hint: "Postal code", text: $customer.postalCode).frame(width: 110)
+                            }
+                        }
+                        GridRow {
+                            Text("Country")
+                            TextField("", text: $customer.country)
+                        }
+                    }
+                    .padding(6)
+                } label: {
+                    Text("Address").font(.headline)
+                }
+
+                GroupBox {
+                    BoxedEditor(text: $customer.notes, height: 90, label: "Internal notes")
+                        .padding(6)
+                } label: {
+                    Text("Internal notes").font(.headline)
                 }
 
                 HStack {
-                    Button {
-                        let invoice = store.newInvoice(customerID: customer.id)
-                        focus.invoiceID = invoice.id
-                        focus.requestedSection = .invoices
-                    } label: {
-                        Label("New invoice for this customer", systemImage: "plus")
-                    }
                     Spacer()
                     Button(role: .destructive) {
                         customerToDelete = customer.id
@@ -129,13 +120,40 @@ struct CustomerDetailView: View {
                 }
             }
             .padding(20)
-            .frame(maxWidth: 720, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
+        .groupBoxStyle(PanelBoxStyle())
         .navigationTitle(customer.displayName)
         .confirmsDeletingCustomer($customerToDelete)
         .onAppear { focus.customerID = customer.id }
         .onDisappear { store.sortCustomers() }
+    }
+
+    /// Drafts are left out: nobody has been asked for that money yet.
+    private var figures: some View {
+        let billed = store.invoices(for: customer.id).filter { $0.status != .draft }
+        let late = billed.contains(where: \.isOverdue)
+        let owed = billed.reduce(Decimal(0)) { $0 + $1.amountDue }
+        return SlateRow(weights: []) {
+            FactCell(label: "Billed", value: money(billed) { $0.total }, first: true)
+            FactCell(label: "Paid", value: money(billed) { $0.total - $0.amountDue },
+                     tint: billed.contains { $0.total > $0.amountDue } ? StatusTone.paid.text : .secondary)
+            FactCell(label: "Outstanding", value: money(billed) { $0.amountDue },
+                     tint: late ? StatusTone.overdue.text : owed > 0 ? .primary : .secondary)
+        }
+        .modifier(Panel())
+    }
+
+    /// Each currency on its own: dollars and euros don't add up.
+    private func money(_ invoices: [Invoice], _ amount: (Invoice) -> Decimal) -> String {
+        let home = store.data.business.currencyCode
+        let sums = Dictionary(grouping: invoices, by: \.currencyCode)
+            .map { (code: $0.key, amount: $0.value.reduce(Decimal(0)) { $0 + amount($1) }) }
+            .filter { $0.amount != 0 }
+            .sorted { ($0.code == home ? "" : $0.code) < ($1.code == home ? "" : $1.code) }
+        return sums.isEmpty ? Fmt.currency(0, code: home)
+            : sums.map { Fmt.currency($0.amount, code: $0.code) }.joined(separator: " + ")
     }
 }
 

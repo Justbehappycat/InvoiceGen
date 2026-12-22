@@ -22,6 +22,9 @@ struct SettingsView: View {
         HSplitView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    TitleCard(kind: .leader, label: "Your business",
+                              title: store.data.business.name.isEmpty ? "Settings" : store.data.business.name,
+                              detail: "Shown on your invoices.", height: 124) {}
                     identity
                     branding
                     columns
@@ -47,6 +50,7 @@ struct SettingsView: View {
             )
             .frame(minWidth: 300, idealWidth: 520)
         }
+        .groupBoxStyle(PanelBoxStyle())
         .navigationTitle("Settings")
     }
 
@@ -70,19 +74,15 @@ struct SettingsView: View {
                 }
                 GridRow {
                     Text("Address")
-                    TextField("Street", text: business.addressLine1)
+                    TextField(hint: "Street", text: business.addressLine1)
                 }
                 GridRow {
                     Text("City")
-                    TextField("", text: business.city)
-                }
-                GridRow {
-                    Text("State / region")
-                    TextField("", text: business.region)
-                }
-                GridRow {
-                    Text("Postal code")
-                    TextField("", text: business.postalCode)
+                    HStack(spacing: 8) {
+                        TextField(hint: "City", text: business.city)
+                        TextField(hint: "State", text: business.region).frame(width: 90)
+                        TextField(hint: "Postal code", text: business.postalCode).frame(width: 110)
+                    }
                 }
                 GridRow {
                     Text("Country")
@@ -101,6 +101,7 @@ struct SettingsView: View {
                     TextField("", text: business.website)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("Business").font(.headline)
@@ -150,6 +151,7 @@ struct SettingsView: View {
                     .frame(width: 200)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("Branding").font(.headline)
@@ -165,6 +167,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("Line item columns").font(.headline)
@@ -179,6 +182,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("Payment methods").font(.headline)
@@ -297,6 +301,7 @@ struct SettingsView: View {
                     VerifyWindowController.shared.show(store: store)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("Invoice verification").font(.headline)
@@ -451,6 +456,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("Security").font(.headline)
@@ -524,7 +530,7 @@ struct SettingsView: View {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                     GridRow {
                         Text("Address")
-                        TextField("https://invoice.finecut.com", text: business.publishBaseURL)
+                        TextField(hint: "https://invoice.finecut.com", text: business.publishBaseURL)
                     }
                     GridRow {
                         Text("Token")
@@ -569,6 +575,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("Publishing").font(.headline)
@@ -595,9 +602,7 @@ struct SettingsView: View {
                 }
 
                 Text("Default notes / terms (anything beyond payment details)").font(.callout)
-                TextEditor(text: business.defaultNotes)
-                    .frame(height: 150)
-                    .overlay(RoundedRectangle(cornerRadius: Metrics.corner).stroke(Color.secondary.opacity(0.3)))
+                BoxedEditor(text: business.defaultNotes, height: 150, label: "Default notes and terms")
 
                 Text("Default footer message").font(.callout)
                 TextField("", text: business.defaultFooterMessage)
@@ -606,6 +611,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("Invoice defaults").font(.headline)
@@ -644,6 +650,7 @@ struct SettingsView: View {
                     Button("Restore…") { restore() }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("Data").font(.headline)
@@ -702,6 +709,7 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("iCloud").font(.headline)
@@ -745,6 +753,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("On-device assist").font(.headline)
@@ -773,6 +782,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("Updates").font(.headline)

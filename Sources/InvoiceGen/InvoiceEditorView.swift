@@ -13,6 +13,28 @@ struct InvoiceEditorView: View {
     @ObservedObject private var paymentLock = PaymentLock.shared
     @State private var isNamingTemplate = false
     @State private var isEditingColumns = false
+    @State private var isEditingDates = false
+    /// Number, P.O., title, currency and footer: set by the app or once in a
+    /// while, so they stay folded away.
+    @AppStorage("showInvoiceDetails") private var showDetails = false
+    /// The optional rows on show. Rows are only ever added while an invoice is
+    /// open: clearing a discount to type another must not take the box away.
+    @State private var extras: Set<Extra> = []
+
+    private enum Extra: String, CaseIterable, Identifiable {
+        case discount = "Discount", tax = "Tax", part = "Part payment", note = "Note"
+        var id: String { rawValue }
+    }
+
+    private var extrasInUse: Set<Extra> {
+        var used: Set<Extra> = []
+        if invoice.discountValue != 0 { used.insert(.discount) }
+        if invoice.taxRate != 0 { used.insert(.tax) }
+        if invoice.amountPaid != 0, invoice.status != .paid { used.insert(.part) }
+        if !invoice.notes.isEmpty { used.insert(.note) }
+        return used
+    }
+    private func shows(_ extra: Extra) -> Bool { extras.contains(extra) || extrasInUse.contains(extra) }
     @State private var isPublishing = false
     @State private var publishError: String?
     @State private var justCopiedLink = false
@@ -54,9 +76,13 @@ struct InvoiceEditorView: View {
         } message: {
             Text(publishError ?? "")
         }
-        .onAppear { focus.invoiceID = invoice.id }
+        .onAppear {
+            focus.invoiceID = invoice.id
+            extras.formUnion(extrasInUse)
+        }
+        .onChange(of: extrasInUse) { extras.formUnion($0) }
         .alert("Save as template", isPresented: $isNamingTemplate) {
-            TextField("Template name", text: $templateName)
+            TextField(hint: "Template name", text: $templateName)
             Button("Cancel", role: .cancel) { templateName = "" }
             Button("Save") {
                 let name = templateName.trimmingCharacters(in: .whitespaces)
@@ -109,7 +135,7 @@ struct InvoiceEditorView: View {
 
     /// The window toolbar, grouped the way Mail groups its own: related
     /// actions share one glass capsule, a lone action gets a circle of its
-    /// own, and the one that finishes the job -- Export PDF -- is tinted.
+    /// own, and the one that finishes the job -- Export PDF -- keeps its words.
     /// The system draws every shape, so the rounding is the platform's and
     /// matches every other Mac app, rather than five hand-made bezels that
     /// each disagreed slightly.
@@ -139,7 +165,7 @@ struct InvoiceEditorView: View {
             }
         }
 
-        ToolbarItem(placement: .primaryAction) { reuseMenu }
+        ToolbarItem(placement: .primaryAction) { moreMenu }
 
         if #available(macOS 26.0, *) {
             ToolbarSpacer(.fixed, placement: .primaryAction)
@@ -159,21 +185,6 @@ struct InvoiceEditorView: View {
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
 
-        // Sending it somewhere: one capsule, like Mail's reply group.
-        ToolbarItemGroup(placement: .primaryAction) {
-            shareMenu
-            Button {
-                PDFExporter.printInvoice(invoice: invoice, customer: customer, business: business)
-            } label: {
-                Label("Print", systemImage: "printer")
-            }
-            .help("Print this invoice (⌘P)")
-        }
-
-        if #available(macOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        }
-
         ToolbarItem(placement: .primaryAction) {
             Button {
                 PDFExporter.exportWithPanel(invoice: invoice, customer: customer, business: business) {
@@ -185,13 +196,19 @@ struct InvoiceEditorView: View {
                     // words; the secondary ones stay icons, as in Mail.
                     .labelStyle(.titleAndIcon)
             }
-            .buttonStyle(.borderedProminent)
             .help("Export this invoice as a PDF (⌘E)")
         }
     }
 
-    private var reuseMenu: some View {
+    /// Everything done to an invoice now and then: print, copy, template, link.
+    private var moreMenu: some View {
         Menu {
+            Button("Print…") {
+                PDFExporter.printInvoice(invoice: invoice, customer: customer, business: business)
+            }
+            Divider()
+            shareItems
+            Divider()
             Button("Duplicate invoice") {
                 let copy = store.duplicate(invoice)
                 focus.invoiceID = copy.id
@@ -206,16 +223,16 @@ struct InvoiceEditorView: View {
                 }
             }
         } label: {
-            Label("Reuse", systemImage: "plus.square.on.square")
+            Label(isPublishing ? "Publishing…" : "More", systemImage: "ellipsis.circle")
         }
-        .help("Duplicate this invoice, save it as a template, or apply one")
+        .help("Print, duplicate, templates and the client's link")
     }
 
     /// Publishing puts the invoice behind a link a client can open. Always
     /// explicit, and reversible from the same menu.
     @ViewBuilder
-    private var shareMenu: some View {
-        Menu {
+    private var shareItems: some View {
+        Group {
             if let link = publishedLink {
                 Button(justCopiedLink ? "Copied" : "Copy link") { copy(link) }
                 Button("Open in browser") { NSWorkspace.shared.open(link) }
@@ -227,12 +244,8 @@ struct InvoiceEditorView: View {
             } else {
                 Text("Set the publishing address and token in Settings first")
             }
-        } label: {
-            Label(isPublishing ? "Publishing…" : (publishedLink == nil ? "Share" : "Shared"),
-                  systemImage: publishedLink == nil ? "link" : "link.circle.fill")
         }
         .disabled(isPublishing)
-        .help(publishedLink?.absoluteString ?? "Publish this invoice as a link for the client")
     }
 
     private var publishedLink: URL? {
@@ -330,17 +343,18 @@ struct InvoiceEditorView: View {
     private var form: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Metrics.sectionGap) {
-                customerSection
-                SectionRule()
-                detailsSection
+                headerSection
                 SectionRule()
                 itemsSection
-                SectionRule()
                 totalsSection
                 SectionRule()
+                if shows(.note) {
+                    notesSection
+                    SectionRule()
+                }
                 paymentsSection
                 SectionRule()
-                notesSection
+                detailsSection
                 dangerSection
             }
             .padding(.horizontal, Metrics.gutter)
@@ -359,42 +373,42 @@ struct InvoiceEditorView: View {
         .accessibilityIdentifier("invoice-editor")
     }
 
-    private var customerSection: some View {
-        VStack(alignment: .leading, spacing: Metrics.rowGap) {
-            SectionHeader("Customer")
-
-            FormRow(label: "Bill to") {
-                // fixedSize: a menu picker given a wider frame centres itself in
-                // it, which is what pushed the selector away from its label.
-                Picker("Bill to", selection: Binding(
-                    get: { invoice.customerID },
-                    set: { invoice.customerID = $0 }
-                )) {
-                    Text("No customer").tag(UUID?.none)
-                    ForEach(store.data.customers) { customer in
-                        Text(customer.displayName).tag(UUID?.some(customer.id))
+    /// Who it is for and what to do next, then the slate: every fact about the
+    /// invoice in one block of labelled cells.
+    private var headerSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Menu {
+                    Picker("Bill to", selection: $invoice.customerID) {
+                        Text("No customer").tag(UUID?.none)
+                        ForEach(store.data.customers) { customer in
+                            Text(customer.displayName).tag(UUID?.some(customer.id))
+                        }
                     }
-                }
-                .labelsHidden()
-                .fixedSize()
-
-                Button {
-                    let new = store.newCustomer(name: "New customer")
-                    invoice.customerID = new.id
-                    focus.customerID = new.id
-                    focus.requestedSection = .customers
+                    .pickerStyle(.inline)
+                    Divider()
+                    Button("New customer…", action: newCustomer)
                 } label: {
-                    Label("New customer", systemImage: "person.badge.plus")
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(customer?.displayName ?? "Choose a customer")
+                            .font(.system(size: 22, weight: .semibold))
+                            .lineLimit(2).minimumScaleFactor(0.7)
+                            .multilineTextAlignment(.leading)
+                            .foregroundStyle(customer == nil ? .secondary : .primary)
+                        Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .help("Create a new customer and edit their details")
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .accessibilityLabel("Bill to: \(customer?.displayName ?? "no customer")")
+                .help("Choose who this invoice is for")
+                Spacer(minLength: 8)
+                if !invoice.isTrashed { nextStep.fixedSize() }
             }
-
-            // Two lines at most, starting in the same column as the selector:
-            // who, then where. Four stacked caption lines made the customer
-            // the tallest thing in the editor.
-            if let customer, !contactLines(for: customer).isEmpty {
+            if let customer {
                 VStack(alignment: .leading, spacing: 2) {
                     // Wraps rather than truncates: a cut-off address is one you
                     // can't check against the invoice.
@@ -404,36 +418,136 @@ struct InvoiceEditorView: View {
                 }
                 .font(.callout)
                 .foregroundStyle(.secondary)
-                .padding(.leading, Metrics.labelWidth + 10)
                 .textSelection(.enabled)
+                .padding(.top, 4)
             }
+            slate.padding(.top, 14)
+        }
+    }
 
-            // Only worth showing once there is a job to file this under.
-            if !store.data.projects.isEmpty {
-                FormRow(label: "Project") {
-                    Picker("Project", selection: $invoice.projectID) {
-                        Text("None").tag(UUID?.none)
-                        ForEach(store.data.projects.filter { !$0.isArchived }) { project in
-                            Text(project.displayName).tag(UUID?.some(project.id))
-                        }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
+    private var slate: some View {
+        // Only worth showing once there is a job to file this under.
+        let hasProjects = !store.data.projects.isEmpty
+        return VStack(spacing: 0) {
+            SlateRow(weights: [1, 3]) {
+                cell("Invoice", first: true) { Text("#\(invoice.number)") }
+                    .accessibilityElement(children: .combine)
+                datesButton
+            }
+            Divider()
+            SlateRow(weights: hasProjects ? [1, 1.7, 1.3] : [1, 3]) {
+                cell("Status", first: true) {
+                    Text(standing.text).foregroundStyle(standing.tone == .draft ? Color.primary : standing.tone.text)
+                }
+                .accessibilityElement(children: .combine)
+                if hasProjects { cell("Project") { projectLine } }
+                cell("Amount due", trailing: true) {
+                    Text(Fmt.currency(invoice.amountDue, code: invoice.currencyCode))
+                        .font(.system(size: 17, weight: .semibold))
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .modifier(Panel())
+    }
 
-                    if let id = invoice.projectID, let project = store.project(id: id) {
-                        Button {
-                            focus.projectID = id
-                            focus.requestedSection = .projects
-                        } label: {
-                            Label("Open project", systemImage: "arrow.up.forward.square")
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("Open “\(project.displayName)”")
-                        .accessibilityLabel("Open project \(project.displayName)")
+    private func cell<Value: View>(_ label: String, first: Bool = false, trailing: Bool = false,
+                                   @ViewBuilder value: () -> Value) -> some View {
+        VStack(alignment: trailing ? .trailing : .leading, spacing: 4) {
+            SlateLabel(label)
+            value()
+                .font(.system(size: 13, weight: .medium))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+                .frame(height: 20)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: trailing ? .trailing : .leading)
+        .overlay(alignment: .leading) {
+            if !first { Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1) }
+        }
+    }
+
+    private func newCustomer() {
+        let new = store.newCustomer(name: "New customer")
+        invoice.customerID = new.id
+        focus.customerID = new.id
+        focus.requestedSection = .customers
+    }
+
+    private var projectLine: some View {
+        HStack(spacing: 6) {
+            Menu {
+                Picker("Project", selection: $invoice.projectID) {
+                    Text("None").tag(UUID?.none)
+                    ForEach(store.data.projects.filter { !$0.isArchived || $0.id == invoice.projectID }) { project in
+                        Text(project.displayName).tag(UUID?.some(project.id))
                     }
                 }
+                .pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 5) {
+                    Text(store.project(id: invoice.projectID)?.displayName ?? "None")
+                    Image(systemName: "chevron.down").imageScale(.small)
+                }
+                .contentShape(Rectangle())
             }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .accessibilityLabel("Project: \(store.project(id: invoice.projectID)?.displayName ?? "none")")
+            .help("File this invoice under a project")
+
+            if let id = invoice.projectID, let project = store.project(id: id) {
+                Button {
+                    focus.projectID = id
+                    focus.requestedSection = .projects
+                } label: {
+                    Label("Open project", systemImage: "arrow.up.forward.square")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("Open “\(project.displayName)”")
+                .accessibilityLabel("Open project \(project.displayName)")
+            }
+        }
+    }
+
+    private var standing: (text: String, tone: StatusTone) {
+        let days = Calendar.current.dateComponents(
+            [.day], from: Calendar.current.startOfDay(for: Date()),
+            to: Calendar.current.startOfDay(for: invoice.dueDate)).day ?? 0
+        switch invoice.status {
+        case .draft: return ("Draft", .draft)
+        case .paid: return (invoice.amountDue > 0 ? "Paid, balance left" : "Paid", .paid)
+        case .sent:
+            if invoice.amountDue <= 0 { return ("Settled", .paid) }
+            if days < 0 { return ("\(-days) day\(days == -1 ? "" : "s") overdue", .overdue) }
+            return (days == 0 ? "Due today" : days == 1 ? "Due tomorrow" : "Due in \(days) days", .sent)
+        }
+    }
+
+    /// Brass follows the invoice: send it, chase it, or record the money.
+    @ViewBuilder
+    private var nextStep: some View {
+        switch invoice.status {
+        case .draft:
+            Button("Send invoice") { store.sendInvoice(invoice.id, .invoice) }
+                .buttonStyle(NextStepButtonStyle())
+                .help("Open an email with the PDF attached, to check and send yourself")
+        case .sent where invoice.isOverdue:
+            Button("Mark paid") { store.setStatus(.paid, on: invoice.id) }
+                .help("Record it as paid in full (⌘Z undoes it)")
+            Button("Follow up") { store.sendInvoice(invoice.id, .reminder) }
+                .buttonStyle(NextStepButtonStyle())
+                .help("Open a reminder email with the PDF attached, to check and send yourself")
+        case .sent:
+            Button("Mark paid") { store.setStatus(.paid, on: invoice.id) }
+                .buttonStyle(NextStepButtonStyle())
+                .help("Record it as paid in full (⌘Z undoes it)")
+        case .paid:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 22)).foregroundStyle(Color(nsColor: StatusTone.paid.hue))
+                .accessibilityHidden(true)
         }
     }
 
@@ -452,12 +566,39 @@ struct InvoiceEditorView: View {
 
     private var detailsSection: some View {
         VStack(alignment: .leading, spacing: Metrics.rowGap) {
-            SectionHeader("Details")
+            Button { showDetails.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: showDetails ? "chevron.down" : "chevron.right")
+                        .imageScale(.small).frame(width: 12)
+                    Text("More details").fontWeight(.semibold)
+                    if !showDetails { Text(detailsLine).lineLimit(1) }
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Number, P.O., title, currency and footer")
+            .accessibilityLabel(showDetails ? "Hide more details" : "More details, \(detailsLine)")
 
-            // Pairs side by side: number with P.O., issue date with due date,
-            // title with currency. The term buttons sit directly under the due
-            // date they set, and "Today" under the date it sets, so neither
-            // needs a row and a label of its own. Below ~500pt the pairs stack.
+            // Pairs side by side: number with P.O., title with currency.
+            // Below ~500pt it stacks.
+            if showDetails { detailsGrid }
+        }
+    }
+
+    /// What is in there, so an unusual value is never hidden.
+    private var detailsLine: String {
+        var parts = ["#\(invoice.number)", invoice.currencyCode]
+        if !invoice.poNumber.isEmpty { parts.append("P.O. \(invoice.poNumber)") }
+        if invoice.title != "INVOICE" { parts.append(invoice.title) }
+        if publishedLink != nil { parts.append("link published") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var detailsGrid: some View {
+        VStack(alignment: .leading, spacing: Metrics.rowGap) {
             ViewThatFits(in: .horizontal) {
                 Grid(alignment: .leadingFirstTextBaseline,
                      horizontalSpacing: 10, verticalSpacing: Metrics.rowGap) {
@@ -465,17 +606,6 @@ struct InvoiceEditorView: View {
                         detailLabel("Invoice number"); invoiceNumberField
                         pairLabel("P.O./S.O.");        poField
                     }
-                    GridRow {
-                        detailLabel("Invoice date");   issueDatePicker
-                        pairLabel("Payment due");      dueDateField
-                    }
-                    GridRow {
-                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                        todayButton
-                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                        termsButtons
-                    }
-                    .padding(.top, -4)
                     GridRow {
                         detailLabel("Title");          titleField
                         pairLabel("Currency");         currencyField
@@ -487,19 +617,12 @@ struct InvoiceEditorView: View {
                      horizontalSpacing: 10, verticalSpacing: Metrics.rowGap) {
                     GridRow { detailLabel("Invoice number"); invoiceNumberField }
                     GridRow { detailLabel("P.O./S.O.");      poField }
-                    GridRow {
-                        detailLabel("Invoice date")
-                        HStack(spacing: 6) { issueDatePicker; todayButton }
-                    }
-                    GridRow { detailLabel("Payment due");    dueDateField }
-                    GridRow {
-                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                        termsButtons
-                    }
-                    .padding(.top, -4)
                     GridRow { detailLabel("Title");          titleField }
                     GridRow { detailLabel("Currency");       currencyField }
                 }
+            }
+            FormRow(label: "Footer") {
+                TextField(hint: "It was a pleasure working with you!", text: $invoice.footerMessage)
             }
         }
     }
@@ -530,10 +653,46 @@ struct InvoiceEditorView: View {
         TextField("", text: $invoice.poNumber).frame(minWidth: Metrics.fieldWidth, maxWidth: Metrics.fieldMaxWidth)
     }
 
+    /// "Nov 16, 2026 → Dec 16, 2026 · Net 30". A due date before the invoice
+    /// date is almost always a slip, so that shows here too, without opening it.
+    private var datesButton: some View {
+        Button { isEditingDates = true } label: {
+            SlateRow(weights: [1, 1, 1]) {
+                cell("Issued") { Text(Fmt.shortDate(invoice.issueDate)) }
+                cell("Due") { Text(Fmt.shortDate(invoice.dueDate)) }
+                cell("Terms") {
+                    HStack(spacing: 5) {
+                        if let days = termDays, days < 0 {
+                            Text("Check dates").foregroundStyle(StatusTone.overdue.text)
+                        } else {
+                            Text(termDays == 0 ? "On receipt" : termDays.map { "Net \($0)" } ?? "Custom")
+                        }
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Change the invoice date, the due date or the payment term")
+        .accessibilityLabel("Dates: invoiced \(Fmt.shortDate(invoice.issueDate)), "
+                            + "due \(Fmt.shortDate(invoice.dueDate)), \(termDescription)")
+        .popover(isPresented: $isEditingDates, arrowEdge: .bottom) {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                GridRow {
+                    Text("Invoice date").foregroundStyle(.secondary)
+                    HStack(spacing: 8) { issueDatePicker; todayButton }
+                }
+                GridRow { Text("Payment due").foregroundStyle(.secondary); dueDateField }
+                GridRow { Text("Term").foregroundStyle(.secondary); termsButtons }
+            }
+            .padding(16)
+        }
+    }
+
     private var issueDatePicker: some View {
-        DatePicker("Invoice date", selection: $invoice.issueDate, displayedComponents: .date)
-            .labelsHidden()
-            .fixedSize()
+        DateField(label: "Invoice date", date: $invoice.issueDate)
     }
 
     private var todayButton: some View {
@@ -547,13 +706,11 @@ struct InvoiceEditorView: View {
     }
 
     private var dueDateField: some View {
-        DatePicker("Payment due", selection: $invoice.dueDate, displayedComponents: .date)
-            .labelsHidden()
-            .fixedSize()
+        DateField(label: "Payment due", date: $invoice.dueDate)
     }
 
     private var titleField: some View {
-        TextField("INVOICE", text: $invoice.title).frame(minWidth: Metrics.fieldWidth, maxWidth: Metrics.fieldMaxWidth)
+        TextField(hint: "INVOICE", text: $invoice.title).frame(minWidth: Metrics.fieldWidth, maxWidth: Metrics.fieldMaxWidth)
     }
 
     private var currencyField: some View {
@@ -676,24 +833,33 @@ struct InvoiceEditorView: View {
                     .frame(width: 420)
                 }
             }
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 0) {
-                    columnHeader(invoice.columns.itemHeading, printed: true)
+                    // "Items" is already the section's name.
+                    let heading = invoice.columns.itemHeading
+                    columnHeader(heading.caseInsensitiveCompare("Items") == .orderedSame ? "" : heading, printed: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, Metrics.inlineInset)
                     columnHeader(invoice.columns.unitHeading, printed: invoice.columns.showUnit)
+                        .padding(.trailing, Metrics.inlineInset)
                         .frame(width: Metrics.quantityColumn, alignment: .trailing)
                     columnHeader(invoice.columns.priceHeading, printed: invoice.columns.showPrice)
+                        .padding(.trailing, Metrics.inlineInset)
                         .frame(width: Metrics.priceColumn, alignment: .trailing)
                     columnHeader(invoice.columns.amountHeading, printed: invoice.columns.showAmount)
                         .frame(width: Metrics.amountColumn, alignment: .trailing)
                     Spacer().frame(width: Metrics.actionColumn)
                 }
                 .font(.caption)
+                .padding(.horizontal, -Metrics.inlineInset)
+                .padding(.bottom, 4)
+                .overlay(alignment: .bottom) { Rectangle().fill(.primary.opacity(0.5)).frame(height: 1) }
 
                 ForEach(invoice.items) { item in
                     LineItemRow(
                         item: $invoice.items.element(item),
                         currencyCode: invoice.currencyCode,
+                        showsTaxable: invoice.taxRate != 0,
                         itemHeading: invoice.columns.itemHeading,
                         canDelete: invoice.items.count > 1,
                         onDelete: { invoice.items.removeAll { $0.id == item.id } },
@@ -708,7 +874,6 @@ struct InvoiceEditorView: View {
                             )
                         }
                     )
-                    Divider()
                 }
 
                 HStack {
@@ -734,6 +899,7 @@ struct InvoiceEditorView: View {
                     }
                     Spacer()
                 }
+                .padding(.top, 10)
             }
         }
     }
@@ -754,13 +920,11 @@ struct InvoiceEditorView: View {
 
     private var totalsSection: some View {
         VStack(alignment: .leading, spacing: Metrics.rowGap) {
-            SectionHeader("Totals")
-
             // Every row here -- the editable ones and the sums -- is the same
             // shape: label column, controls, then the amount hard against the
             // right edge. That is what makes one column of figures instead of
             // two that nearly line up.
-            totalsRow("Discount", amount: -invoice.discountAmount) {
+            if shows(.discount) { totalsRow("Discount", amount: -invoice.discountAmount) {
                 DecimalField(placeholder: "0", value: $invoice.discountValue, alignment: .trailing)
                     .frame(width: 80)
                 Picker("Discount type", selection: $invoice.discountIsPercent) {
@@ -770,42 +934,59 @@ struct InvoiceEditorView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-            }
+            } }
 
-            totalsRow("Tax", amount: invoice.taxAmount) {
-                TextField("Tax", text: $invoice.taxLabel).frame(width: 80)
+            if shows(.tax) { totalsRow("Tax", amount: invoice.taxAmount) {
+                TextField(hint: "Tax", text: $invoice.taxLabel).frame(width: 80)
                 DecimalField(placeholder: "0", value: $invoice.taxRate, alignment: .trailing)
                     .frame(width: 56)
                 Text("%").foregroundStyle(.secondary)
-            }
+            } }
 
-            totalsRow("Amount paid", amount: invoice.amountPaid) {
+            if shows(.part) { totalsRow("Amount paid", amount: invoice.amountPaid) {
                 DecimalField(placeholder: "0", value: $invoice.amountPaid, alignment: .trailing)
                     .frame(width: 80)
-                Button("Mark fully paid") {
-                    store.setStatus(.paid, on: invoice.id)
+            } }
+
+            // One click each, and gone once used.
+            let unused = Extra.allCases.filter { !shows($0) }
+            if !unused.isEmpty {
+                HStack(spacing: 14) {
+                    ForEach(unused) { extra in
+                        Button { extras.insert(extra) } label: { Label(extra.rawValue, systemImage: "plus") }
+                            .accessibilityLabel("Add \(extra.rawValue.lowercased())")
+                    }
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderless)
                 .controlSize(.small)
-                .fixedSize()
-                .disabled(invoice.status == .paid && invoice.amountPaid == invoice.total)
+                .foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Divider().padding(.vertical, 6)
-                summaryRow("Subtotal", invoice.subtotal, tint: .secondary)
-                summaryRow("Total", invoice.total, tint: .primary)
+            VStack(spacing: 7) {
+                // Only the sums that differ: the same figure three times over
+                // says nothing.
+                let adjusted = invoice.subtotal != invoice.total, partPaid = invoice.amountPaid != 0
+                if adjusted {
+                    summaryRow("Subtotal", invoice.subtotal, tint: .secondary)
+                    summaryRow(invoice.discountAmount == 0 ? "Tax" : invoice.taxAmount == 0 ? "Discount" : "Discount and tax",
+                               invoice.total - invoice.subtotal, tint: .secondary)
+                }
+                if partPaid {
+                    summaryRow("Total", invoice.total, tint: .primary)
+                    summaryRow("Paid", -invoice.amountPaid, tint: .secondary)
+                }
+                if adjusted || partPaid { Divider() }
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text("Amount due")
-                        .font(.system(size: 16, weight: .semibold))
+                    Text("Amount due").fontWeight(.semibold)
                     Spacer(minLength: 8)
                     Money(amount: invoice.amountDue, code: invoice.currencyCode,
-                          font: .system(size: 16), weight: .semibold)
-                        .frame(width: Metrics.amountWidth, alignment: .trailing)
+                          font: .system(size: 15), weight: .semibold)
                 }
-                .padding(.top, 2)
             }
-            .padding(.leading, Metrics.labelWidth + 10)
+            .frame(width: 260)
+            .padding(.top, 10)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -914,14 +1095,8 @@ struct InvoiceEditorView: View {
 
             // Starts at three lines and grows with what is typed, rather than
             // reserving 130pt of empty box on an invoice that has no terms.
-            TextField("Notes and terms", text: $invoice.notes, axis: .vertical)
+            TextField(hint: "Notes and terms", text: $invoice.notes, axis: .vertical)
                 .lineLimit(3...14)
-
-            FormRow(label: "Footer") {
-                TextField("It was a pleasure working with you!",
-                          text: $invoice.footerMessage)
-            }
-            .font(.callout)
         }
     }
 
@@ -942,6 +1117,8 @@ struct InvoiceEditorView: View {
 struct LineItemRow: View {
     @Binding var item: LineItem
     let currencyCode: String
+    /// Whether a line is taxable only matters on an invoice that charges tax.
+    var showsTaxable = true
     /// Passed to the on-device model so "Hours" and "Items" read differently.
     var itemHeading: String = "Item"
     /// An invoice always keeps at least one line.
@@ -958,39 +1135,50 @@ struct LineItemRow: View {
         // description gets the full width beneath them -- under quantity,
         // price and amount too -- instead of being squeezed into the name's
         // column and wrapping after four words. Taxable rides at the end of
-        // that line rather than taking a third.
-        VStack(alignment: .leading, spacing: 5) {
+        // that line rather than taking a third. Set small with a rule under
+        // each, like a contents page; a field shows itself when pointed at.
+        VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
-                TextField("Item name", text: $item.title)
+                TextField(hint: "Item name", text: $item.title)
                     .focused($editing, equals: .title)
+                    .fontWeight(.semibold)
                     .frame(maxWidth: .infinity)
                 DecimalField(placeholder: "1", value: $item.quantity, alignment: .trailing)
-                    .frame(width: Metrics.quantityColumn - 4)
-                    .padding(.leading, 4)
+                    .monospacedDigit()
+                    .frame(width: Metrics.quantityColumn)
                 DecimalField(placeholder: "0", value: $item.price, alignment: .trailing)
-                    .frame(width: Metrics.priceColumn - 4)
-                    .padding(.leading, 4)
-                Money(amount: item.amount, code: currencyCode)
+                    .monospacedDigit()
+                    .frame(width: Metrics.priceColumn)
+                Money(amount: item.amount, code: currencyCode, font: .callout)
                     .frame(width: Metrics.amountColumn, alignment: .trailing)
                 actions
                     .frame(width: Metrics.actionColumn)
             }
+            .font(.callout)
 
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                TextField("Description (optional)", text: $item.details, axis: .vertical)
+                TextField(hint: "Add a description", text: $item.details, axis: .vertical)
                     .focused($editing, equals: .details)
                     .lineLimit(1...6)
-                    .font(.callout)
-                Toggle("Taxable", isOn: $item.taxable)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                    .fixedSize()
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if showsTaxable {
+                    Toggle("Taxable", isOn: $item.taxable)
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                        .fixedSize()
+                }
             }
             .padding(.trailing, Metrics.actionColumn)
 
             suggestionLine
+                .padding(.horizontal, Metrics.inlineInset)
+                .padding(.vertical, 4)
         }
-        .padding(.vertical, 6)
+        .textFieldStyle(InlineFieldStyle())
+        .padding(.horizontal, -Metrics.inlineInset)
+        .padding(.vertical, 5)
+        .overlay(alignment: .bottom) { Divider().opacity(0.7) }
         .onChange(of: item.title) { _ in wording.edited(item, heading: itemHeading) }
         .onChange(of: item.details) { _ in wording.edited(item, heading: itemHeading) }
         // Leaving the line is "finished editing": check now rather than wait
@@ -1094,7 +1282,7 @@ private struct WordingSuggestion: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(heading, systemImage: "sparkles")
                 .font(.callout.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Vivid.accent)
             VStack(alignment: .leading, spacing: 2) {
                 if renamesTitle {
                     Text(proposal.title).fontWeight(.medium)
@@ -1127,10 +1315,10 @@ private struct WordingSuggestion: View {
             .controlSize(.small)
         }
         .padding(12)
-        .background(Color.accentColor.opacity(0.07),
+        .background(Vivid.accent.opacity(0.07),
                     in: RoundedRectangle(cornerRadius: Metrics.cornerPanel, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Metrics.cornerPanel, style: .continuous)
-            .strokeBorder(Color.accentColor.opacity(0.25), lineWidth: 1))
+            .strokeBorder(Vivid.accent.opacity(0.25), lineWidth: 1))
         .padding(.trailing, Metrics.actionColumn)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(heading): \(rewritesDetails && !renamesTitle ? proposal.details : proposal.title)")
@@ -1350,7 +1538,7 @@ struct DocumentPreview: View {
             Label(label, systemImage: icon)
                 .labelStyle(.iconOnly)
                 .frame(width: 22, height: 18)
-                .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                .foregroundStyle(selected ? Vivid.accent : Color.primary)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)

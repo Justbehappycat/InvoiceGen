@@ -8,20 +8,15 @@ struct CatalogView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Library").font(.title2.weight(.semibold))
-                        Text("Reusable line items and whole-invoice templates.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
+            VStack(alignment: .leading, spacing: 20) {
+                TitleCard(kind: .bars, label: "Saved items", title: "Library",
+                          detail: "Reusable line items and whole-invoice templates.") {
                     Button {
                         store.newCatalogItem()
                     } label: {
                         Label("New item", systemImage: "plus")
                     }
+                    .buttonStyle(NextStepButtonStyle())
                 }
 
                 if !store.data.templates.isEmpty {
@@ -31,7 +26,7 @@ struct CatalogView: View {
                             let templateBinding = $store.data.templates.element(template)
                             GroupBox {
                                 HStack(spacing: 10) {
-                                    TextField("Template name", text: templateBinding.name)
+                                    TextField(hint: "Template name", text: templateBinding.name)
                                     Text("\(template.items.count) item\(template.items.count == 1 ? "" : "s")")
                                         .foregroundStyle(.secondary)
                                     Text("Net \(template.paymentTermDays)")
@@ -67,40 +62,56 @@ struct CatalogView: View {
                         .padding(.vertical, 30)
                         .frame(maxWidth: .infinity)
                 } else {
+                    VStack(spacing: 0) {
                     ForEach(store.data.catalog) { item in
                         let itemBinding = $store.data.catalog.element(item)
-                        GroupBox {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 10) {
-                                    TextField("Item name", text: itemBinding.title)
-                                    DecimalField(placeholder: "0", value: itemBinding.price,
-                                                 alignment: .trailing)
-                                        .frame(width: 100)
-                                    Text(store.data.business.currencyCode)
-                                        .foregroundStyle(.secondary)
-                                    Button("Delete saved item", systemImage: "trash",
-                                           role: .destructive) {
-                                        store.data.catalog.removeAll { $0.id == item.id }
-                                    }
-                                    .labelStyle(.iconOnly)
-                                    .buttonStyle(.borderless)
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                TextField(hint: "Item name", text: itemBinding.title)
+                                    .fontWeight(.medium)
+                                DecimalField(placeholder: "0", value: itemBinding.price,
+                                             alignment: .trailing)
+                                    .monospacedDigit()
+                                    .frame(width: 100)
+                                Text(store.data.business.currencyCode)
+                                    .foregroundStyle(.secondary)
+                                Button("Delete saved item", systemImage: "trash",
+                                       role: .destructive) {
+                                    store.data.catalog.removeAll { $0.id == item.id }
                                 }
-                                TextField("Description (optional)", text: itemBinding.details, axis: .vertical)
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                                .padding(.trailing, 6)
+                            }
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                TextField(hint: "Add a description", text: itemBinding.details, axis: .vertical)
                                     .lineLimit(1...4)
                                     .font(.callout)
+                                    .foregroundStyle(.secondary)
                                 Toggle("Taxable", isOn: itemBinding.taxable)
                                     .toggleStyle(.checkbox)
-                                    .font(.callout)
+                                    .font(.caption)
+                                    .fixedSize()
+                                    .padding(.trailing, 6)
                             }
-                            .padding(6)
                         }
+                        .textFieldStyle(InlineFieldStyle())
+                        .padding(.vertical, 5).padding(.leading, 10).padding(.trailing, 4)
+                        // A spine, like a tape on a shelf.
+                        .overlay(alignment: .leading) {
+                            Rectangle().fill(Vivid.color(Vivid.mark(for: item.id))).frame(width: 5)
+                        }
+                        if item.id != store.data.catalog.last?.id { Divider() }
                     }
+                    }
+                    .modifier(Panel())
                 }
             }
             .padding(20)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
+        .groupBoxStyle(PanelBoxStyle())
         .navigationTitle("Items")
     }
 }

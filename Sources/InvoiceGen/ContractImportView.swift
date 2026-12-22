@@ -47,6 +47,7 @@ struct ContractImportView: View {
             Divider()
             footer
         }
+        .textFieldStyle(BoxedFieldStyle())
         .padding(20)
         .frame(width: 560)
         .frame(maxHeight: 640)
@@ -112,38 +113,38 @@ struct ContractImportView: View {
                 SectionHeader("Found in \(sourceName)")
 
                 FormRow(label: "Company") {
-                    TextField("Company, or the person if it's an individual",
+                    TextField(hint: "Company, or the person if it's an individual",
                               text: $draft.customerName)
                 }
                 FormRow(label: "Contact") {
-                    TextField("Person the invoices go to", text: $draft.customerContact)
+                    TextField(hint: "Person the invoices go to", text: $draft.customerContact)
                 }
                 FormRow(label: "Email") {
-                    TextField("Billing email", text: $draft.customerEmail)
+                    TextField(hint: "Billing email", text: $draft.customerEmail)
                 }
                 FormRow(label: "Phone") {
-                    TextField("Client's phone", text: $draft.customerPhone)
+                    TextField(hint: "Client's phone", text: $draft.customerPhone)
                 }
                 FormRow(label: "Address") {
-                    TextField("Street", text: $draft.customerAddress.line1)
+                    TextField(hint: "Street", text: $draft.customerAddress.line1)
                 }
                 if !draft.customerAddress.line2.isEmpty {
                     FormRow(label: "") {
-                        TextField("Suite / unit", text: $draft.customerAddress.line2)
+                        TextField(hint: "Suite / unit", text: $draft.customerAddress.line2)
                     }
                 }
                 FormRow(label: "") {
-                    TextField("City", text: $draft.customerAddress.city)
-                    TextField("State", text: $draft.customerAddress.region)
+                    TextField(hint: "City", text: $draft.customerAddress.city)
+                    TextField(hint: "State", text: $draft.customerAddress.region)
                         .frame(width: 60)
-                    TextField("Postal code", text: $draft.customerAddress.postalCode)
+                    TextField(hint: "Postal code", text: $draft.customerAddress.postalCode)
                         .frame(width: 90)
                 }
                 FormRow(label: "Project") {
-                    TextField("Project name", text: $draft.projectTitle)
+                    TextField(hint: "Project name", text: $draft.projectTitle)
                 }
                 FormRow(label: "Payment terms") {
-                    TextField("None found in the contract", text: $draft.paymentTerms)
+                    TextField(hint: "None found in the contract", text: $draft.paymentTerms)
                         .help("Saved in the project's notes. It doesn't change any due date.")
                 }
 
@@ -209,7 +210,7 @@ struct ContractImportView: View {
                     ForEach(draft.milestones) { milestone in
                         let milestoneBinding = $draft.milestones.element(milestone)
                         HStack(spacing: 8) {
-                            TextField("Deliverable", text: milestoneBinding.deliverable)
+                            TextField(hint: "Deliverable", text: milestoneBinding.deliverable)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if draft.undated.contains(milestone.id) {
                                 Image(systemName: "calendar.badge.exclamationmark")
@@ -217,14 +218,12 @@ struct ContractImportView: View {
                                     .help("Not dated in the contract. Today is only a placeholder.")
                                     .accessibilityLabel("No date in the contract")
                             }
-                            DatePicker("Due date", selection: Binding(
+                            DateField(label: "Due date", date: Binding(
                                 get: { milestoneBinding.wrappedValue.dueDate },
                                 set: {
                                     milestoneBinding.wrappedValue.dueDate = $0
                                     draft.undated.remove(milestone.id)
-                                }), displayedComponents: .date)
-                                .labelsHidden()
-                                .frame(width: 110)
+                                }))
                             DecimalField(placeholder: "0", value: milestoneBinding.amount,
                                          alignment: .trailing)
                                 .frame(width: 86)

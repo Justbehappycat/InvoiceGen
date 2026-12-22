@@ -1425,7 +1425,10 @@ struct InvoiceGenApp: App {
                 var totals = store.totals(forProject: projectID)
                 check("invoiced 150", totals.invoiced == 150)
                 check("paid nothing yet", totals.paid == 0)
-                check("outstanding 150", totals.outstanding == 150)
+                check("a draft isn't outstanding", totals.outstanding == 0)
+                store.setStatus(.sent, on: made.id)
+                check("outstanding 150 once sent",
+                      store.totals(forProject: projectID).outstanding == 150)
                 check("1050 of the contract left to bill",
                       totals.remainingToBill(contractTotal: 1200) == 1050)
                 check("no contract total means no claim about what is left",
@@ -2189,7 +2192,7 @@ struct InvoiceGenApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(initialSection: .home)
                 .environmentObject(store)
                 .environmentObject(focus)
                 .frame(minWidth: 1120, minHeight: 640)
@@ -2342,6 +2345,7 @@ final class AppFocus: ObservableObject {
 }
 
 enum SidebarSection: String, CaseIterable, Identifiable {
+    case home
     case invoices
     case projects
     case customers
@@ -2352,6 +2356,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
+        case .home: return "Home"
         case .invoices: return "Invoices"
         case .projects: return "Projects"
         case .customers: return "Customers"
@@ -2362,6 +2367,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
 
     var systemImage: String {
         switch self {
+        case .home: return "house"
         case .invoices: return "doc.text"
         case .projects: return "folder"
         case .customers: return "person.2"

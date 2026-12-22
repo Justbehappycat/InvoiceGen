@@ -37,6 +37,8 @@ enum UIRegression {
         let restore = UIShot.preservingWindowState()
         defer { restore() }
         installFixture()
+        print("home:")
+        homeSums()
 
         for config in configurations {
             print("\(config):")
@@ -50,10 +52,62 @@ enum UIRegression {
         }
 
         print("lines that go away mid-edit:")
-        linesCanVanish()
+        linesCanVanish(shots: snapshotDirectory)
 
         print(failures == 0 ? "all UI checks passed" : "\(failures) UI checks FAILED")
         return failures == 0 ? 0 : 1
+    }
+
+    /// What Home counts and in what order, worked out for a fixed day.
+    private static func homeSums() {
+        let calendar = Calendar.current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 13))!
+        func day(_ n: Int) -> Date { calendar.date(byAdding: .day, value: n, to: now)! }
+        func invoice(_ number: String, _ amount: Decimal, due: Int, _ status: InvoiceStatus, code: String = "USD") -> Invoice {
+            var i = Invoice()
+            i.number = number; i.items = [LineItem(title: "Work", quantity: 1, price: amount)]
+            i.dueDate = day(due); i.status = status; i.currencyCode = code
+            return i
+        }
+        var data = AppData()
+        var part = invoice("2", 500, due: 3, .sent); part.amountPaid = 200
+        var archived = invoice("7", 999, due: -5, .sent); archived.archivedAt = now
+        var trashed = invoice("8", 999, due: -5, .sent); trashed.deletedAt = now
+        let billed = invoice("9", 50, due: 60, .sent)
+        data.invoices = [invoice("4", 70, due: -3, .draft), part, invoice("1", 100, due: -1, .sent),
+                         invoice("3", 40, due: 20, .sent, code: "EUR"), invoice("5", 80, due: -9, .paid),
+                         invoice("6", 25, due: 0, .sent), archived, trashed, billed]
+        var project = Project()
+        project.name = "Job"
+        project.milestones = [Milestone(deliverable: "Soon", amount: 10, dueDate: day(14)),
+                              Milestone(deliverable: "Far", amount: 10, dueDate: day(15)),
+                              Milestone(deliverable: "Billed", amount: 10, dueDate: day(1)),
+                              Milestone(deliverable: "Trashed bill", amount: 10, dueDate: day(2))]
+        project.milestones[2].invoiceID = billed.id
+        project.milestones[3].invoiceID = trashed.id
+        data.projects = [project]
+        let home = HomeSummary(data: data, now: now)
+        check("owed is sent and unpaid, by currency",
+              home.owed == [.init(code: "USD", amount: 475), .init(code: "EUR", amount: 40)], "\(home.owed)")
+        check("due today is not overdue", home.overdue == [.init(code: "USD", amount: 100)], "\(home.overdue)")
+        let steps = home.steps.map { step -> String in
+            switch step {
+            case .overdue(let i, let d): return "late\(i.number)/\(d)"
+            case .bill(let m, _): return "bill \(m.deliverable)"
+            case .dueSoon(let i, let d): return "soon\(i.number)/\(d)"
+            case .draft(let i): return "draft\(i.number)"
+            }
+        }
+        check("next up: late, then coming up by date, then drafts",
+              steps == ["late1/1", "soon6/0", "bill Trashed bill", "soon2/3", "bill Soon", "draft4"], "\(steps)")
+        check("the timeline leaves out what is past its end", home.marks.count == 7 && home.laterCount == 1,
+              "\(home.marks.count), \(home.laterCount)")
+        check("blocks never cover each other", HomeSummary.lanes(starts: [0, 10, 20, 30, 100], width: 92, count: 3) == [0, 1, 2, nil, 0])
+        var customer = Customer()
+        customer.contactName = "Dana Whitfield"
+        let mail = InvoiceMail.body(.reminder, invoice: part, customer: customer, business: data.business)
+        check("a reminder asks for what is left, not the total",
+              mail.hasPrefix("Hi Dana,") && mail.contains("$300.00") && !mail.contains("$500.00"), mail)
     }
 
     /// A line row outlives its line for a moment: SwiftUI runs its
@@ -62,7 +116,7 @@ enum UIRegression {
     /// moving from a long invoice to a short one. If this regresses the suite
     /// does not fail politely: the process dies here.
     @MainActor
-    private static func linesCanVanish() {
+    private static func linesCanVanish(shots: String?) {
         let store = AppStore.shared
         let live = store.data.invoices.filter { !$0.isTrashed }
         guard let long = live.max(by: { $0.items.count < $1.items.count }),
@@ -109,6 +163,113 @@ enum UIRegression {
         check("removing saved items and templates", true)
         (store.data.catalog, store.data.templates) = saved
 
+        store.data.projects[0].milestones = [Milestone(deliverable: "Part 1", amount: 100, dueDate: Date())]
+        focus.projectID = store.data.projects[0].id
+        show(ContentView(initialSection: .projects))
+        func pickers(_ view: NSView) -> [NSDatePicker] {
+            (view as? NSDatePicker).map { [$0] } ?? view.subviews.flatMap(pickers)
+        }
+        let target = Calendar.current.date(byAdding: .day, value: 40, to: Date())!
+        if let picker = window.contentView.map(pickers)?.first {
+            picker.dateValue = target
+            picker.sendAction(picker.action, to: picker.target)
+            settle()
+        }
+        check("changing a date in its field changes the payment", store.data.projects[0].milestones[0].dueDate == target)
+        store.data.projects[0].milestones[0].dueDate = Date(timeIntervalSince1970: 0)
+        settle()
+        check("and the field follows the payment",
+              window.contentView.map(pickers)?.first?.dateValue == Date(timeIntervalSince1970: 0))
+        if let directory = shots { UIShot.writePNG(of: window, to: directory + "/schedule.png") }
+        store.data.projects[0].milestones = []
+
+        focus.invoiceID = long.id
+        let app = AXUIElementCreateApplication(getpid())
+        func taxable() -> Bool { find(in: app, { role, name, _ in role == "AXCheckBox" && name == "Taxable" }) != nil }
+        let index = store.data.invoices.firstIndex { $0.id == long.id }!
+        store.data.invoices[index].taxRate = 0
+        show(ContentView(initialSection: .invoices))
+        let without = taxable()
+        store.data.invoices[index].taxRate = 8
+        settle()
+        check("Taxable is offered only on an invoice that charges tax", !without && taxable())
+        if let directory = shots { UIShot.writePNG(of: window, to: directory + "/tax.png") }
+        store.data.invoices[index].taxRate = 0
+
+        store.data.invoices[index].issueDate = Date(timeIntervalSince1970: 1_790_000_000)
+        store.data.invoices[index].dueDate = store.data.invoices[index].issueDate.addingTimeInterval(30 * 86_400)
+        settle()
+        if let dates = find(in: app, { role, name, _ in role == "AXButton" && name.hasPrefix("Dates:") && name.hasSuffix("Net 30") }) {
+            check("the invoice editor has no date fields until Dates is opened", window.contentView.map(pickers)?.isEmpty == true)
+            AXUIElementPerformAction(dates, kAXPressAction as CFString)
+            settle()
+            let popover = NSApp.windows.first { $0 !== window && $0.contentView.map(pickers)?.count == 2 }
+            check("Dates opens both dates", popover != nil)
+            if let popover, let directory = shots { UIShot.writePNG(of: popover, to: directory + "/dates.png") }
+            if let due = popover?.contentView.map(pickers)?.last {
+                due.dateValue = store.data.invoices[index].issueDate.addingTimeInterval(-86_400)
+                due.sendAction(due.action, to: due.target)
+                settle()
+            }
+            check("and a due date before the invoice date is said on the closed line",
+                  find(in: app, { _, name, _ in name.hasPrefix("Dates:") && name.contains("before the invoice date") }) != nil)
+            popover?.close()
+            settle()
+        } else { check("the Dates line was found", false) }
+
+        // Home, with enough going on to see it work.
+        let before = store.data
+        func press(_ name: String) -> Bool {
+            guard let button = find(in: app, { role, n, _ in role == "AXButton" && n.hasPrefix(name) }) else { return false }
+            AXUIElementPerformAction(button, kAXPressAction as CFString)
+            settle()
+            return true
+        }
+        let names = ["Harbour Coffee", "Pine Street Films", "Juniper Audio"].map { name -> Customer in
+            var c = Customer(); c.name = name; return c
+        }
+        store.data.customers += names
+        func extra(_ number: String, _ who: Int, _ amount: Decimal, _ due: Int, _ status: InvoiceStatus) -> Invoice {
+            var i = Invoice()
+            i.number = number; i.customerID = names[who].id; i.status = status
+            i.dueDate = Calendar.current.date(byAdding: .day, value: due, to: Date())!
+            i.items = [LineItem(title: "Edit", details: "", quantity: 1, price: amount, taxable: false)]
+            return i
+        }
+        store.data.invoices += [extra("16", 0, 1075, 7, .sent), extra("17", 1, 2400, 20, .sent),
+                                extra("18", 2, 640, 22, .sent), extra("19", 1, 900, -11, .sent)]
+        store.data.projects[0].milestones = [
+            Milestone(deliverable: "Part 2", amount: 2000, dueDate: Calendar.current.date(byAdding: .day, value: 10, to: Date())!)]
+        for look in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: look)
+            show(ContentView(initialSection: .home))
+            if let directory = shots {
+                UIShot.writePNG(of: window, to: directory + (look == .aqua ? "/home-light.png" : "/home.png"))
+            }
+        }
+        check("Home names what it is owed", readAccessibilityTree().contains { $0.name.contains("Outstanding") || $0.value.contains("Outstanding") })
+        let count = store.data.invoices.count
+        check("Bill it makes a draft and opens it", press("Bill it") && store.data.invoices.count == count + 1
+              && store.data.invoices.contains { $0.id == focus.invoiceID && $0.status == .draft && $0.total == 2000 })
+        check("an invoice opened from Home shows its next step", find(in: app, { r, n, _ in r == "AXButton" && n == "Send invoice" }) != nil)
+        if let directory = shots { UIShot.writePNG(of: window, to: directory + "/draft.png") }
+        let made = store.data.invoices.firstIndex { $0.id == focus.invoiceID }!
+        store.data.invoices[made].notes = ""
+        check("Discount waits to be asked for", find(in: app, { _, n, _ in n == "Discount type" }) == nil)
+        store.data.invoices[made].discountValue = 10
+        settle()
+        store.data.invoices[made].discountValue = 0
+        settle()
+        check("and its box stays when the figure is cleared", find(in: app, { _, n, _ in n == "Add tax" }) != nil
+              && find(in: app, { _, n, _ in n == "Add discount" }) == nil)
+        store.data.invoices[made].setStatus(.sent)
+        settle()
+        check("Mark paid settles a sent invoice", press("Mark paid") && store.data.invoices[made].status == .paid
+              && store.data.invoices[made].amountDue == 0)
+        store.data = before
+        window.appearance = nil
+        settle()
+
         final class Box: ObservableObject { @Published var methods = [PaymentMethod.make(.bank), .make(.wire), .make(.bank)] }
         struct Host: View {
             @ObservedObject var box: Box
@@ -125,7 +286,7 @@ enum UIRegression {
         var draft = ContractImport.Draft()
         draft.milestones = [100, 20, 3].map { Milestone(deliverable: "Part", amount: $0, dueDate: Date()) }
         show(ContractImportView(reviewing: draft, sourceName: "sample.pdf"))
-        let app = AXUIElementCreateApplication(getpid())
+        if let directory = shots { UIShot.writePNG(of: window, to: directory + "/import.png") }
         func press() -> Bool {
             guard let button = find(in: app, { role, name, _ in role == "AXButton" && name == "Remove payment" })
             else { return false }
@@ -144,13 +305,13 @@ enum UIRegression {
     // MARK: - Configurations
 
     static let configurations: [UIShot.Configuration] = [
-        .init(name: "laptop", width: 1340, height: 900),
-        .init(name: "wide", width: 1680, height: 1050),
-        .init(name: "minimum", width: 1120, height: 800),
+        .init(name: "laptop", width: 1340, height: 900, details: true),
+        .init(name: "wide", width: 1680, height: 1050, details: true),
+        .init(name: "minimum", width: 1120, height: 800, details: true),
         .init(name: "dark", width: 1340, height: 900, dark: true),
-        .init(name: "no preview", width: 1340, height: 900, preview: false),
-        .init(name: "narrow no preview", width: 900, height: 800, preview: false),
-        .init(name: "wide no preview", width: 1920, height: 1080, preview: false),
+        .init(name: "no preview", width: 1340, height: 900, preview: false, details: true),
+        .init(name: "narrow no preview", width: 900, height: 800, preview: false, details: true),
+        .init(name: "wide no preview", width: 1920, height: 1080, preview: false, details: true),
         .init(name: "fit page", width: 1340, height: 900, zoom: .fitPage),
         .init(name: "bulk", width: 1340, height: 900, selection: .multiple),
         .init(name: "trashed", width: 1340, height: 900, selection: .trashed),
@@ -277,7 +438,7 @@ enum UIRegression {
     /// Controls whose only visible content is an icon. Each must have a
     /// tooltip as well as a name, or a sighted mouse user has nothing to go on.
     static let iconOnly: Set<String> = [
-        "New Invoice", "New customer", "Line actions", "Reuse", "Preview", "Share", "Shared", "Print",
+        "New Invoice", "New customer", "Line actions", "More", "Preview",
         "Fit page", "Fit width", "Zoom out", "Zoom in", "Columns",
     ]
 
@@ -322,7 +483,8 @@ enum UIRegression {
                 check("Details is two columns (P.O. beside invoice number)",
                       abs(number.frame.midY - po.frame.midY) < 4 && po.frame.minX > number.frame.maxX)
             } else {
-                check("Details labels found", false)
+                check(config.details ? "Details labels found" : "More details says what it holds",
+                      !config.details && controls.contains { $0.name.hasPrefix("More details, #") })
             }
 
             func pane(_ id: String) -> Node? {
@@ -379,6 +541,9 @@ enum UIRegression {
             // would take the screen from whoever is using it.
             window.makeKey()
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            check("the status menu is in the toolbar, showing the status",
+                  nodes.contains { $0.role == "AXPopUpButton" && $0.name.contains("Status") },
+                  nodes.filter { $0.role == "AXPopUpButton" }.map(\.name).joined(separator: ", "))
             focusSurvivesPreviewToggle()
             suggestionsAreInlineAndNeedAcceptance()
         }
@@ -617,7 +782,7 @@ extension UIRegression {
         var project = Project()
         project.name = "Night Shift, Season 1"
         project.customerID = client.id
-        project.contractTotal = 4000
+        project.contractTotal = 7500
 
         var current = invoice("1042", client, .draft, due: 14, [
             LineItem(title: "Episode 2", details: "socialmedida clips 2, full clip 1",
@@ -637,11 +802,17 @@ extension UIRegression {
         let settled = invoice("1036", other, .paid, due: -30, [
             LineItem(title: "Social Cutdowns", details: "6 vertical cuts", quantity: 1, price: 640, taxable: false),
         ])
+        var trailer = invoice("1038", client, .paid, due: -12, [
+            LineItem(title: "Trailer", details: "90-second trailer", quantity: 1, price: 1500, taxable: false),
+        ])
+        trailer.projectID = project.id
         project.milestones = [
+            { var m = Milestone(deliverable: "Trailer", amount: 1500, dueDate: day(-12)); m.invoiceID = trailer.id; return m }(),
             { var m = Milestone(deliverable: "Episode 1", amount: 2000, dueDate: day(5)); m.invoiceID = earlier.id; return m }(),
             { var m = Milestone(deliverable: "Episode 2", amount: 2000, dueDate: day(14)); m.invoiceID = current.id; return m }(),
+            Milestone(deliverable: "Episode 3", amount: 2000, dueDate: day(35)),
         ]
-        data.invoices = [current, earlier, late, settled]
+        data.invoices = [current, earlier, late, trailer, settled]
         data.projects = [project]
         store.data = data
     }
@@ -687,9 +858,10 @@ extension UIRegression {
         // The sidebar's ideal width and the toolbar's height.
         let paneOnly = NSEdgeInsets(top: 52, left: 240, bottom: 0, right: 0)
 
-        for (name, section, dark) in [("editor", SidebarSection.invoices, false),
+        for (name, section, dark) in [("home", SidebarSection.home, true),
+                                      ("editor", SidebarSection.invoices, false),
                                       ("editor-dark", .invoices, true),
-                                      ("project", .projects, false)] {
+                                      ("project", .projects, true)] {
             let (window, _) = UIShot.host(.init(name: name, width: 1340, height: 880,
                                                 section: section, dark: dark))
             ok = shoot(window, "\(directory)/\(name).png", inset: paneOnly) && ok

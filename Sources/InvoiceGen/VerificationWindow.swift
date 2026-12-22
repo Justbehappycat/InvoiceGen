@@ -20,7 +20,7 @@ struct VerifyInvoiceView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                TextField("IG1-11-48219073", text: $entry)
+                TextField(hint: "IG1-11-48219073", text: $entry)
                     .font(.system(.body, design: .monospaced))
                     .onSubmit(verify)
                 Button("Verify", action: verify)
@@ -220,6 +220,7 @@ final class VerifyWindowController: NSObject, NSWindowDelegate {
         }
         let size = NSSize(width: 560, height: 560)
         let root = VerifyInvoiceView()
+            .textFieldStyle(BoxedFieldStyle())
             .environmentObject(store)
             .frame(minWidth: 460, idealWidth: size.width, minHeight: 420, idealHeight: size.height)
         let window = NSWindow(

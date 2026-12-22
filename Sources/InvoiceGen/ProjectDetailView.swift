@@ -22,38 +22,34 @@ struct ProjectDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                identity
+                title
                 money
                 schedule
                 invoices
+                identity
                 notes
             }
             .padding(20)
-            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
-        .safeAreaInset(edge: .top, spacing: 0) { actionBar }
+        .groupBoxStyle(PanelBoxStyle())
+        .navigationTitle(project.displayName)
     }
 
-    // MARK: - Bar
+    // MARK: - Title
 
-    private var actionBar: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Text(project.displayName).font(.headline).lineLimit(1)
-                if project.isArchived {
-                    Text("Archived")
-                        .font(.caption)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.quaternary, in: Capsule())
-                }
-                Spacer()
+    private var title: some View {
+        let client = store.customer(id: project.customerID)?.displayName ?? "No client"
+        return TitleCard(kind: .poster(project.id), label: project.isArchived ? "Archived project" : "Project",
+                         title: project.displayName, detail: client) {
                 if !unbilled.isEmpty {
                     Button {
                         confirmBillAll = true
                     } label: {
                         Label("Invoice \(unbilled.count) unbilled", systemImage: "doc.badge.plus")
                     }
-                    .controlSize(.small)
+                    .buttonStyle(NextStepButtonStyle())
                 }
                 Menu {
                     Button(project.isArchived ? "Unarchive" : "Archive") {
@@ -71,12 +67,7 @@ struct ProjectDetailView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            BarDivider()
         }
-        .liquidGlassBar()
         .confirmationDialog(
             unbilled.count == 1
                 ? "Create a draft invoice?"
@@ -113,15 +104,19 @@ struct ProjectDetailView: View {
     private var identity: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
-                TextField("Project name", text: $project.name)
+                FormRow(label: "Name") {
+                    TextField(hint: "Project name", text: $project.name)
+                }
 
-                HStack {
+                FormRow(label: "Client") {
                     Picker("Client", selection: $project.customerID) {
                         Text("No client").tag(UUID?.none)
                         ForEach(store.data.customers) { customer in
                             Text(customer.displayName).tag(UUID?.some(customer.id))
                         }
                     }
+                    .labelsHidden()
+                    .fixedSize()
                     // The visible "Client" is a separate text node, so the
                     // pop-up itself was announced with no name at all.
                     .accessibilityLabel("Client")
@@ -134,22 +129,22 @@ struct ProjectDetailView: View {
                         Label("New client", systemImage: "person.badge.plus")
                     }
                     .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
                     .help("Create a new client and edit their details")
                 }
 
-                HStack {
-                    Text("Contract total")
+                FormRow(label: "Contract total") {
                     DecimalField(placeholder: "0", value: $project.contractTotal,
                                  alignment: .trailing)
                         .frame(width: 120)
                     Text(currency).foregroundStyle(.secondary)
-                    Spacer()
                 }
                 Text("What the whole job is worth. Leave it at zero for open-ended work — "
                      + "the schedule and the invoices still add up either way.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, Metrics.labelWidth + 10)
             }
             .padding(6)
         } label: {
@@ -158,20 +153,21 @@ struct ProjectDetailView: View {
     }
 
     private var money: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 0) {
-                    if project.hasContractTotal {
-                        figure("Contracted", project.contractTotal, tint: .secondary)
-                    }
-                    figure("Invoiced", totals.invoiced, tint: .secondary)
-                    // Measured status shades, not raw .green/.orange: those
-                    // were about 2:1 against the window background.
-                    figure("Paid", totals.paid, tint: totals.paid > 0 ? StatusTone.paid.text : .secondary)
-                    figure("Outstanding", totals.outstanding,
-                           tint: totals.outstanding > 0 ? StatusTone.overdue.text : .secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            if !project.milestones.isEmpty { FilmStrip(frames: frames) }
+            SlateRow(weights: []) {
+                if project.hasContractTotal {
+                    figure("Contracted", project.contractTotal, tint: .primary, first: true)
                 }
-
+                figure("Invoiced", totals.invoiced, tint: .primary, first: !project.hasContractTotal)
+                // Measured status shades, not raw .green/.orange: those
+                // were about 2:1 against the window background.
+                figure("Paid", totals.paid, tint: totals.paid > 0 ? StatusTone.paid.text : .secondary)
+                figure("Outstanding", totals.outstanding,
+                       tint: totals.outstanding > 0 ? StatusTone.overdue.text : .secondary)
+            }
+            .modifier(Panel())
+            VStack(alignment: .leading, spacing: 6) {
                 if let left = totals.remainingToBill(contractTotal: project.contractTotal) {
                     Text(remainingSentence(left))
                         .font(.caption)
@@ -193,9 +189,20 @@ struct ProjectDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(6)
-        } label: {
-            Text("Money").font(.headline)
+            .padding(.horizontal, 2)
+        }
+    }
+
+    private var frames: [FilmStrip.Frame] {
+        project.milestones.sorted { $0.dueDate < $1.dueDate }.map { milestone in
+            let invoice = store.billedInvoice(for: milestone)
+            let tone: StatusTone? = invoice.map {
+                $0.isOverdue ? .overdue : $0.status == .paid ? .paid : $0.status == .sent ? .sent : .draft
+            }
+            let status = invoice.map { $0.isOverdue ? "Overdue" : $0.status == .paid ? "Paid" : $0.status == .sent ? "Sent" : "Draft" }
+            return .init(id: milestone.id, name: milestone.displayName,
+                         amount: Fmt.currency(milestone.amount, code: currency),
+                         date: milestone.dueDate, status: status ?? "Not billed", tone: tone)
         }
     }
 
@@ -210,14 +217,8 @@ struct ProjectDetailView: View {
         return "The whole contract has been invoiced."
     }
 
-    private func figure(_ label: String, _ value: Decimal, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(Fmt.currency(value, code: currency))
-                .font(.title3.weight(.medium))
-                .foregroundStyle(tint)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    private func figure(_ label: String, _ value: Decimal, tint: Color, first: Bool = false) -> some View {
+        FactCell(label: label, value: Fmt.currency(value, code: currency), tint: tint, first: first)
     }
 
     private var schedule: some View {
@@ -232,7 +233,7 @@ struct ProjectDetailView: View {
                 } else {
                     HStack(spacing: 0) {
                         Text("Deliverable").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Due").frame(width: 110, alignment: .leading)
+                        Text("Due").padding(.leading, 8).frame(width: 118, alignment: .leading)
                         Text("Amount").frame(width: 90, alignment: .trailing)
                         Spacer().frame(width: 140)
                     }
@@ -271,6 +272,7 @@ struct ProjectDetailView: View {
                     Label("Add payment", systemImage: "plus")
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         } label: {
             Text("Payment schedule").font(.headline)
@@ -313,7 +315,7 @@ struct ProjectDetailView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        Divider()
+                        if invoice.id != list.last?.id { Divider() }
                     }
                 }
             }
@@ -325,7 +327,7 @@ struct ProjectDetailView: View {
 
     private var notes: some View {
         GroupBox {
-            TextField("Anything worth remembering about this job", text: $project.notes,
+            TextField(hint: "Anything worth remembering about this job", text: $project.notes,
                       axis: .vertical)
                 .lineLimit(2...8)
                 .padding(6)
@@ -347,12 +349,12 @@ private struct MilestoneRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            TextField("Deliverable, e.g. Episode 1", text: $milestone.deliverable)
+            TextField(hint: "Deliverable, e.g. Episode 1", text: $milestone.deliverable)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            DatePicker("Due date", selection: $milestone.dueDate, displayedComponents: .date)
-                .labelsHidden()
-                .frame(width: 110, alignment: .leading)
+            DateField(label: "Due date", date: $milestone.dueDate)
+                .padding(.leading, 8)
+                .frame(width: 118, alignment: .leading)
 
             DecimalField(placeholder: "0", value: $milestone.amount, alignment: .trailing)
                 .frame(width: 86)
@@ -391,6 +393,7 @@ private struct MilestoneRow: View {
                       ? "This payment has been invoiced. Delete the invoice to unlink it."
                       : "Remove this payment from the schedule")
             }
+            .padding(.leading, 8)
             .frame(width: 140)
         }
         .padding(.vertical, 3)

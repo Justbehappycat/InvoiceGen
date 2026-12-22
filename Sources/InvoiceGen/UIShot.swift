@@ -64,6 +64,8 @@ enum UIShot {
         var preview = true
         var zoom: PreviewZoom = .fitWidth
         var selection: Selection = .single
+        /// Unfolds "More details", so the checks can see what is in it.
+        var details = false
 
         var description: String { "\(name) (\(Int(width))×\(Int(height)))" }
     }
@@ -91,7 +93,7 @@ enum UIShot {
     @MainActor
     static func host(_ config: Configuration) -> (NSWindow, NSView) {
         UserDefaults.standard.setVolatileDomain(
-            ["showInvoicePreview": config.preview, "previewZoom": config.zoom.storage],
+            ["showInvoiceDetails": config.details, "showInvoicePreview": config.preview, "previewZoom": config.zoom.storage],
             forName: UserDefaults.argumentDomain
         )
         let store = AppStore.shared

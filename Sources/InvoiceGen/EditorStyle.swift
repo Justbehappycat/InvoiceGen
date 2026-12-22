@@ -37,6 +37,8 @@ enum Metrics {
     static let priceColumn: CGFloat = 92
     static let amountColumn: CGFloat = 92
     static let actionColumn: CGFloat = 40
+    /// Space between the edge of a line item's field and its text.
+    static let inlineInset: CGFloat = 6
     /// Where money lines up on the right.
     static let amountWidth: CGFloat = 104
 
@@ -88,8 +90,8 @@ struct FormRow<Content: View>: View {
             Text(label)
                 .frame(width: labelWidth, alignment: .leading)
                 .foregroundStyle(.secondary)
-            content()
-            Spacer(minLength: 0)
+            HStack(alignment: .firstTextBaseline, spacing: 10) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -117,5 +119,146 @@ struct Money: View {
 struct SectionRule: View {
     var body: some View {
         Divider().opacity(0.6)
+    }
+}
+
+// MARK: - Text boxes
+
+/// The one look for anything you type in: a soft fill the same weight as the
+/// menus beside it, and a ring only on the box being edited.
+struct FieldBox: ViewModifier {
+    var isFocused = false
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Metrics.corner, style: .continuous)
+        content
+            .background(Color.primary.opacity(isEnabled ? 0.04 : 0.02), in: shape)
+            .overlay {
+                if isFocused {
+                    shape.strokeBorder(Vivid.accent, lineWidth: 2)
+                } else {
+                    shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.6 : 0.1))
+                }
+            }
+    }
+}
+
+extension TextField where Label == Text {
+    /// A field with a hint. Grey enough that nobody takes it for something
+    /// they typed: the plain style draws its own hints nearly black.
+    init(hint: String, text: Binding<String>, axis: Axis = .horizontal) {
+        self.init(hint, text: text,
+                  prompt: Text(hint).foregroundColor(.secondary.opacity(0.7)), axis: axis)
+    }
+}
+
+/// Every text field in the app, set once on each window.
+struct BoxedFieldStyle: TextFieldStyle {
+    @FocusState private var isFocused: Bool
+
+    func _body(configuration: TextField<Self._Label>) -> some View {
+        configuration
+            .textFieldStyle(.plain)
+            .focused($isFocused)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+            .onTapGesture { isFocused = true }
+            .modifier(FieldBox(isFocused: isFocused))
+    }
+}
+
+/// A field inside something that is already a box, such as a line item: no
+/// fill of its own until it is pointed at or edited.
+struct InlineFieldStyle: TextFieldStyle {
+    @FocusState private var isFocused: Bool
+    @State private var isHovered = false
+
+    func _body(configuration: TextField<Self._Label>) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Metrics.corner - 1, style: .continuous)
+        configuration
+            .textFieldStyle(.plain)
+            .focused($isFocused)
+            .padding(.horizontal, Metrics.inlineInset)
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+            .onTapGesture { isFocused = true }
+            .background(Color.primary.opacity(isHovered && !isFocused ? 0.06 : 0), in: shape)
+            .overlay { if isFocused { shape.strokeBorder(Vivid.accent, lineWidth: 2) } }
+            .onHover { isHovered = $0 }
+    }
+}
+
+/// A long text box, matching the single-line ones.
+struct BoxedEditor: View {
+    @Binding var text: String
+    let height: CGFloat
+    let label: String
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        TextEditor(text: $text)
+            .font(.body)
+            .scrollContentBackground(.hidden)
+            .focused($isFocused)
+            .padding(.horizontal, 3)
+            .padding(.vertical, 6)
+            .frame(height: height)
+            .modifier(FieldBox(isFocused: isFocused))
+            .accessibilityLabel(label)
+    }
+}
+
+/// A date in the same box as everything else. SwiftUI's own picker draws a
+/// smaller outlined box with a stepper and can't be restyled; the AppKit one
+/// can, and opens a calendar when clicked.
+struct DateField: View {
+    let label: String
+    @Binding var date: Date
+
+    var body: some View {
+        BareDatePicker(label: label, date: $date)
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .frame(height: 24)
+            .modifier(FieldBox())
+    }
+
+    private struct BareDatePicker: NSViewRepresentable {
+        let label: String
+        @Binding var date: Date
+
+        func makeNSView(context: Context) -> NSDatePicker {
+            let picker = NSDatePicker()
+            picker.datePickerStyle = .textField
+            picker.datePickerElements = .yearMonthDay
+            picker.presentsCalendarOverlay = true
+            picker.isBordered = false
+            picker.isBezeled = false
+            picker.drawsBackground = false
+            picker.font = .systemFont(ofSize: NSFont.systemFontSize)
+            picker.setAccessibilityLabel(label)
+            picker.target = context.coordinator
+            picker.action = #selector(Coordinator.changed(_:))
+            return picker
+        }
+
+        func updateNSView(_ picker: NSDatePicker, context: Context) {
+            context.coordinator.date = $date
+            if picker.dateValue != date { picker.dateValue = date }
+            picker.isEnabled = context.environment.isEnabled
+        }
+
+        func makeCoordinator() -> Coordinator { Coordinator(date: $date) }
+
+        final class Coordinator: NSObject {
+            var date: Binding<Date>
+            init(date: Binding<Date>) { self.date = date }
+            @MainActor @objc func changed(_ picker: NSDatePicker) {
+                if date.wrappedValue != picker.dateValue { date.wrappedValue = picker.dateValue }
+            }
+        }
     }
 }

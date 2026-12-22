@@ -825,7 +825,9 @@ final class AppStore: ObservableObject {
     struct ProjectTotals: Equatable {
         var invoiced: Decimal = 0
         var paid: Decimal = 0
-        var outstanding: Decimal { (invoiced - paid).rounded(2) }
+        /// Sent and not paid, as on Home. A draft counts as invoiced, but
+        /// nobody owes it yet.
+        var outstanding: Decimal = 0
         var invoiceCount: Int = 0
 
         /// What is left of the contract to bill. Nil when no contract total was
@@ -883,10 +885,12 @@ final class AppStore: ObservableObject {
         for invoice in invoices(inProject: projectID) {
             totals.invoiced += invoice.total
             totals.paid += invoice.amountPaid
+            if invoice.status == .sent { totals.outstanding += invoice.amountDue }
             totals.invoiceCount += 1
         }
         totals.invoiced = totals.invoiced.rounded(2)
         totals.paid = totals.paid.rounded(2)
+        totals.outstanding = totals.outstanding.rounded(2)
         return totals
     }
 

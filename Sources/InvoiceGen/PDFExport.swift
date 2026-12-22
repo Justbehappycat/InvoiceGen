@@ -78,11 +78,13 @@ enum PDFExporter {
     /// Asked, never assumed: a PDF saved to check the layout hasn't been sent.
     /// An invoice already sent or paid isn't asked about.
     @MainActor
-    static func offerToMarkSent(_ id: UUID, in store: AppStore) {
+    static func offerToMarkSent(_ id: UUID, in store: AppStore, emailed: Bool = false) {
         guard store.invoice(id: id)?.status == .draft else { return }
         let alert = NSAlert()
         alert.messageText = "Mark this invoice as sent?"
-        alert.informativeText = "The PDF is saved. You can change the status later."
+        alert.informativeText = emailed
+            ? "The email is open in your mail app. Nothing goes out until you send it there."
+            : "The PDF is saved. You can change the status later."
         alert.addButton(withTitle: "Mark as Sent")
         alert.addButton(withTitle: "Not Yet")
         if alert.runModal() == .alertFirstButtonReturn {
