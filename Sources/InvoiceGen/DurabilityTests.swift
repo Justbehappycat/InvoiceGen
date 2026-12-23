@@ -156,6 +156,24 @@ enum DurabilityTests {
         check("and so does redoing it", names(a).isEmpty && names(b).isEmpty)
         a.undo(); a.syncCustomers(); b.syncCustomers()
 
+        // B has its own invoice for a customer A merges away.
+        let twin = a.newCustomer(name: "Harbour, LLC")
+        a.commitHistory(); a.syncCustomers(); b.syncCustomers()
+        var billed = Invoice(); billed.number = "77"; billed.customerID = twin.id
+        b.data.invoices.append(billed)
+        b.commitHistory()
+        a.mergeCustomer(twin.id, into: harbour.id)
+        b.syncCustomers(); a.syncCustomers()
+        check("a merge reaches the other, and its invoices follow", names(a) == ["Harbour"] && names(b) == ["Harbour"]
+              && b.data.invoices.first { $0.number == "77" }?.customerID == harbour.id, "\(names(a)) \(names(b))")
+        a.undo()
+        a.syncCustomers(); b.syncCustomers(); a.syncCustomers()
+        check("undoing a merge brings the customer back on both", names(a).count == 2 && names(b).count == 2)
+        a.deleteCustomer(id: twin.id)
+        a.syncCustomers(); b.syncCustomers()
+        b.data.invoices.removeAll { $0.number == "77" }
+        b.commitHistory()
+
         a.binding(customerID: harbour.id)?.wrappedValue.city = "Typo"
         a.commitHistory(); a.syncCustomers()
         a.undo(); a.syncCustomers(); b.syncCustomers(); a.syncCustomers()

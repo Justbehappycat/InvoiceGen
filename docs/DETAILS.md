@@ -378,6 +378,15 @@ unconfigured or plain-http address refuses to publish at all.
 - Saved once and reused; each has address, contact, email, phone, internal notes.
 - Per-customer history: every invoice, its status, and total billed.
 - "New invoice for this customer" from the customer screen or the sidebar context menu.
+- Merge two records of one client, from the customer screen or the context menu.
+  You choose which details to keep where they differ; blanks are filled, notes
+  joined, and invoices and projects move over. One Undo reverses it. With iCloud
+  customers on, invoices on another Mac follow the merge.
+- Names that match apart from punctuation, or a missing "LLC", are pointed out as
+  possible duplicates until you merge them or say they aren't the same. Import
+  Contract also finds a client despite the punctuation.
+- Invoices marked Paid before 0.17.7 could have no amount recorded and still count
+  as outstanding. They are settled once, when 0.18.2 first opens the file.
 
 **Reports**
 - A summary of the money for this year so far, the last 12 months, the last
@@ -672,6 +681,7 @@ Deliberately not applied:
 | `ContentView.swift` | Sidebar, lists, filtering, search |
 | `InvoiceEditorView.swift` | Invoice editor + live preview |
 | `CustomerDetailView.swift` | Customer record and history |
+| `CustomerMerge.swift` | Finding duplicate customers and merging them |
 | `CatalogView.swift` | Saved items library |
 | `SettingsView.swift` | Business profile, branding, defaults |
 | `InvoiceDocumentView.swift` | The printable sheet |

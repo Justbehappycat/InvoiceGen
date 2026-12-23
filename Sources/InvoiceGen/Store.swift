@@ -1036,9 +1036,7 @@ final class AppStore: ObservableObject {
         var customerID: UUID?
         let wanted = draft.customerName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !wanted.isEmpty {
-            if let index = data.customers.firstIndex(where: {
-                $0.name.caseInsensitiveCompare(wanted) == .orderedSame
-            }) {
+            if let index = data.customers.firstIndex(named: wanted) {
                 // A returning client keeps what is on file. The contract only
                 // fills in what was blank -- it never overwrites a contact or
                 // an email someone typed in by hand.
@@ -1255,7 +1253,10 @@ final class AppStore: ObservableObject {
     @MainActor
     func syncCustomers() {
         guard let merged = CustomerSync.shared.sync(local: data.customers) else { return }
-        guard merged != data.customers else { return }
+        var next = data
+        next.customers = merged
+        next.followMerges()
+        guard next != data else { return }
         // Not an edit the user made, so it isn't an undo step. The steps there
         // already get the same change, or undoing an unrelated edit would throw out
         // a customer who has just arrived from the other Mac.
@@ -1272,12 +1273,13 @@ final class AppStore: ObservableObject {
             snapshot.customers = snapshot.customers.map { changed[$0.id] ?? $0 }
             let present = Set(snapshot.customers.map(\.id))
             snapshot.customers += added.filter { !present.contains($0.id) }
+            snapshot.followMerges()
             return snapshot
         }
         undoStack = undoStack.map(synced)
         redoStack = redoStack.map(synced)
         isApplyingHistory = true
-        data.customers = merged
+        data = next
         isApplyingHistory = false
     }
 

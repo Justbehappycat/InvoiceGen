@@ -177,6 +177,9 @@ struct Customer: Identifiable, Codable, Hashable {
     /// for missing keys -- a non-optional here would fail to decode every
     /// customer already written to disk. Nil means "as old as createdAt".
     var updatedAt: Date?
+    /// Customers merged into this one. Travels with the customer, so another
+    /// Mac's invoices for them can follow. Optional for the same reason.
+    var mergedIDs: [UUID]?
 
     var changedAt: Date { updatedAt ?? createdAt }
 
@@ -493,9 +496,12 @@ struct AppData: Codable, Equatable {
     var projects: [Project] = []
     var templates: [InvoiceTemplate] = []
     var nextInvoiceNumber: Int = 1
+    /// Missing from files written before 0.18.2, which can hold invoices
+    /// marked Paid with nothing recorded as paid.
+    private var paidAmountsChecked = true
 
     enum CodingKeys: String, CodingKey {
-        case business, customers, invoices, catalog, projects, templates, nextInvoiceNumber
+        case business, customers, invoices, catalog, projects, templates, nextInvoiceNumber, paidAmountsChecked
     }
 
     init() {}
@@ -509,5 +515,14 @@ struct AppData: Codable, Equatable {
         projects = try c.decodeIfPresent([Project].self, forKey: .projects) ?? []
         templates = try c.decodeIfPresent([InvoiceTemplate].self, forKey: .templates) ?? []
         nextInvoiceNumber = try c.decodeIfPresent(Int.self, forKey: .nextInvoiceNumber) ?? 1
+        // Until 0.17.7 marking an invoice Paid could leave its amount at zero,
+        // so it read Paid and still counted as owed. Once only: later on, zero
+        // paid means the work was added after it was settled.
+        if try c.decodeIfPresent(Bool.self, forKey: .paidAmountsChecked) != true {
+            for i in invoices.indices where invoices[i].status == .paid && invoices[i].amountPaid == 0 && invoices[i].total > 0 {
+                invoices[i].amountPaid = invoices[i].total
+                invoices[i].paidAt = nil   // when is not known
+            }
+        }
     }
 }

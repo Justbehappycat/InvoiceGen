@@ -277,6 +277,22 @@ enum UIRegression {
             if n > 1 { i.setStatus(.paid); i.paidAt = Calendar.current.date(byAdding: .day, value: 4 + n % 9, to: i.issueDate) }
             store.data.invoices.append(i)
         }
+        var twin = Customer()
+        twin.name = clients[0].name + ", LLC"
+        twin.email = "billing@example.com"; twin.contactName = "Sam Example"; twin.addressLine1 = "1 Sample St"; twin.city = "Burbank"
+        store.data.customers.append(twin)
+        focus.customerID = twin.id
+        check("a duplicate customer is pointed out", press("Customers") && find(in: app, { _, n, _ in n.hasPrefix("Possible duplicate") }) != nil)
+        if let directory = shots { UIShot.writePNG(of: window, to: directory + "/duplicate.png") }
+        check("and can be merged from there", press("Merge…") && find(in: app, { r, n, _ in r == "AXButton" && n == "Merge" }) != nil)
+        if let directory = shots, let sheet = window.attachedSheet { UIShot.writePNG(of: sheet, to: directory + "/merge.png") }
+        // By its whole name: "Merge…" is still there on the page behind.
+        if let merge = find(in: app, { r, n, _ in r == "AXButton" && n == "Merge" }) {
+            AXUIElementPerformAction(merge, kAXPressAction as CFString)
+            settle()
+        }
+        check("one is left, still open, and the notice is gone", store.data.customers.count == clients.count && focus.customerID == twin.id
+              && window.attachedSheet == nil && find(in: app, { _, n, _ in n.hasPrefix("Possible duplicate") }) == nil)
         check("Reports opens", press("Reports") && find(in: app, { _, n, _ in n.hasPrefix("Received") }) != nil)
         if let directory = shots { UIShot.writePNG(of: window, to: directory + "/report.png") }
         check("a period can be picked", press("Last 3 years"))

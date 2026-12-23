@@ -25,6 +25,7 @@ enum InvoiceScope: String, CaseIterable, Identifiable {
 /// The left column: section switcher plus the invoice or customer list.
 struct SidebarView: View {
     @State private var customerToDelete: UUID?
+    @State private var merge: CustomerMergeRequest?
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var focus: AppFocus
 
@@ -559,6 +560,8 @@ struct SidebarView: View {
                             focus.invoiceID = invoice.id
                             section = .invoices
                         }
+                        Button("Merge with Another…") { merge = .init(keep: customer.id) }
+                            .disabled(store.data.customers.count < 2)
                         Button("Delete", role: .destructive) {
                             customerToDelete = customer.id
                         }
@@ -567,6 +570,7 @@ struct SidebarView: View {
             }
         .listStyle(.sidebar)
         .confirmsDeletingCustomer($customerToDelete)
+        .mergesCustomers($merge)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 HStack {
@@ -581,6 +585,7 @@ struct SidebarView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
+                DuplicateNotice { merge = $0 }
                 BarDivider()
             }
             .liquidGlassBar()

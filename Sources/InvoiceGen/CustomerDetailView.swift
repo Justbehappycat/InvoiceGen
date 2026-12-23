@@ -2,6 +2,7 @@ import SwiftUI
 
 struct CustomerDetailView: View {
     @State private var customerToDelete: UUID?
+    @State private var merge: CustomerMergeRequest?
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var focus: AppFocus
     @Binding var customer: Customer
@@ -21,6 +22,7 @@ struct CustomerDetailView: View {
                     .buttonStyle(NextStepButtonStyle())
                     .help("New invoice for this customer")
                 }
+                DuplicateNotice(customer: customer.id) { merge = $0 }
                 figures
                 GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
@@ -33,6 +35,10 @@ struct CustomerDetailView: View {
                                     Text("#\(invoice.number)").frame(width: 60, alignment: .leading)
                                     Text(Fmt.shortDate(invoice.issueDate)).foregroundStyle(.secondary)
                                     Spacer()
+                                    if invoice.status == .paid, invoice.amountDue > 0 {
+                                        Text("\(Fmt.currency(invoice.amountDue, code: invoice.currencyCode)) not recorded as paid")
+                                            .font(.callout).foregroundStyle(.secondary)
+                                    }
                                     StatusChip(status: invoice.status, overdue: invoice.isOverdue)
                                     Text(Fmt.currency(invoice.total, code: invoice.currencyCode))
                                         .frame(width: 100, alignment: .trailing)
@@ -112,6 +118,10 @@ struct CustomerDetailView: View {
 
                 HStack {
                     Spacer()
+                    Button { merge = .init(keep: customer.id) } label: {
+                        Label("Merge with another…", systemImage: "arrow.triangle.merge")
+                    }
+                    .disabled(store.data.customers.count < 2)
                     Button(role: .destructive) {
                         customerToDelete = customer.id
                     } label: {
@@ -126,6 +136,7 @@ struct CustomerDetailView: View {
         .groupBoxStyle(PanelBoxStyle())
         .navigationTitle(customer.displayName)
         .confirmsDeletingCustomer($customerToDelete)
+        .mergesCustomers($merge)
         .onAppear { focus.customerID = customer.id }
         .onDisappear { store.sortCustomers() }
     }

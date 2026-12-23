@@ -14,7 +14,7 @@ enum AccuracyTests {
     }
 
     static func run() -> Int32 {
-        status(); toolbar(); documents(); barcodes(); customers(); payments(); reports()
+        status(); toolbar(); documents(); barcodes(); customers(); merging(); payments(); reports()
         print(failures == 0 ? "all accuracy checks passed" : "\(failures) FAILED")
         return failures == 0 ? 0 : 1
     }
@@ -39,6 +39,68 @@ enum AccuracyTests {
         invoice.number = number
         invoice.items = [LineItem(title: "Edit", details: "", quantity: 2, price: 150)]
         return invoice
+    }
+
+    // MARK: Merging
+
+    private static func merging() {
+        print("merging customers:")
+        func named(_ name: String) -> Customer { var c = Customer(); c.name = name; return c }
+        func alike(_ a: String, _ b: String) -> Bool { named(a).looksLike(named(b)) }
+        check("a comma, case or full stops don't make another client", alike("Orchard Film, LLC", "orchard film L.L.C."))
+        check("nor does a missing LLC", alike("Orchard Film", "Orchard Film LLC"))
+        check("different names and endings do", !alike("Orchard Film LLC", "Orchard Film Inc") && !alike("Orchard", "Harbour")
+              && !alike("", "") && !alike("LLC", "Inc"))
+
+        let store = launch()
+        store.data.customers = []
+        var keep = named("Orchard Film LLC"), other = named("Orchard Film, LLC")
+        keep.contactName = "Producer"; keep.notes = "Net 30"
+        other.contactName = "Sam Example"; other.email = "sam@example.com"; other.notes = "Prefers PDF"
+        other.addressLine1 = "1 Sample St"; other.city = "Burbank"; other.mergedIDs = [UUID()]
+        store.data.customers = [keep, other]
+        store.data.invoices[0].customerID = other.id
+        var mine = invoice("12"); mine.customerID = keep.id
+        var trashed = invoice("13"); trashed.customerID = other.id; trashed.deletedAt = Date()
+        store.data.invoices += [mine, trashed]
+        let project = store.newProject(customerID: other.id)
+        store.commitHistory()
+        let before = store.data
+        check("the pair is pointed out, until told otherwise", store.duplicateCustomers().count == 1
+              && store.duplicateCustomers(except: AppStore.pairKey(other.id, keep.id)).isEmpty)
+        store.mergeCustomer(other.id, into: keep.id, fromOther: [.contact])
+        let one = store.data.customers.first
+        check("one customer is left, with everything that pointed at either", store.data.customers.map(\.id) == [keep.id]
+              && store.data.invoices.allSatisfy { $0.customerID == keep.id }
+              && store.data.projects.first { $0.id == project.id }?.customerID == keep.id)
+        check("blanks are filled, choices kept, and notes joined", one?.name == "Orchard Film LLC" && one?.contactName == "Sam Example"
+              && one?.email == "sam@example.com" && one?.city == "Burbank" && one?.notes == "Net 30\n\nPrefers PDF")
+        check("earlier merges are remembered too", one?.mergedIDs?.count == 2)
+        store.undo()
+        check("one Undo brings both back as they were", store.data == before)
+        store.mergeCustomer(keep.id, into: keep.id)
+        check("merging someone with themselves does nothing", store.data == before)
+
+        var draft = ContractImport.Draft()
+        draft.customerName = "Orchard Film L.L.C."
+        store.importProject(from: draft)
+        check("a contract finds the client despite the punctuation", store.data.customers.count == 2)
+
+        print("invoices marked Paid with nothing recorded:")
+        var old = AppData(), broken = invoice("30"), part = invoice("31"), sent = invoice("32")
+        broken.status = .paid
+        part.status = .paid; part.amountPaid = 100
+        sent.status = .sent
+        old.invoices = [broken, part, sent]
+        func reread(_ data: AppData, asOld: Bool) -> [Invoice] {
+            var json = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(data)) as! [String: Any]
+            if asOld { json["paidAmountsChecked"] = nil }
+            return try! JSONDecoder().decode(AppData.self, from: JSONSerialization.data(withJSONObject: json)).invoices
+        }
+        let fixed = reread(old, asOld: true)
+        check("one from an older version is settled, with no made-up date", fixed[0].amountDue == 0 && fixed[0].paidAt == nil)
+        check("a part payment and an unpaid invoice are left alone", fixed[1].amountPaid == 100 && fixed[2].amountPaid == 0)
+        check("and it is done only once", reread(old, asOld: false)[0].amountPaid == 0)
     }
 
     // MARK: Reports

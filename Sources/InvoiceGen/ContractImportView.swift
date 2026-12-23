@@ -280,9 +280,7 @@ struct ContractImportView: View {
     private var existingClient: Customer? {
         let wanted = draft.customerName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !wanted.isEmpty else { return nil }
-        return store.data.customers.first {
-            $0.name.caseInsensitiveCompare(wanted) == .orderedSame
-        }
+        return store.data.customers.firstIndex(named: wanted).map { store.data.customers[$0] }
     }
 
     // MARK: - Actions
